@@ -78,10 +78,49 @@ gen(; kw...) = generate_planar_grid_mnfp(; random_capacity_slack=0.5, base_capac
             @test out.rmlp_obj ≈ TOY_OPT
             check_feasible(toy, out.solution)
         end
-        out = silently(() -> mnfp_cga(toy, verbose=true))
-        @test out.rmlp_obj ≈ TOY_OPT
+        for multiple_columns in (true, false)
+            out = mnfp_cga(toy, quiet=true, multiple_columns=multiple_columns)
+            @test out.rmlp_obj ≈ TOY_OPT
+            check_feasible(toy, out.solution)
+            out = silently(() -> mnfp_cga(toy, verbose=true, multiple_columns=multiple_columns))
+            @test out.rmlp_obj ≈ TOY_OPT
+        end
         out = mnfp_cga(toy, quiet=true, optimizer=MFS.optimizer_with_attributes(MFS.HiGHS.Optimizer, "presolve" => "off"), max_time=10.5)
         @test out.rmlp_obj ≈ TOY_OPT
+    end
+
+    @testset "rows of a single source / single sink are left out" begin
+        toy = make_toy()
+        out = mnfp_cga(toy, quiet=true)
+        # commodity 1: sources [1, 2], sink [4]; commodity 2: source [1], sinks [3, 4]
+        @test length.(out.sources_con) == [2, 0]
+        @test length.(out.sinks_con) == [0, 2]
+        @test length.(out.n_bar) == length.(toy.S) && out.n_bar[2] == [0.0]
+        @test length.(out.v_bar) == length.(toy.T) && out.v_bar[1] == [0.0]
+        # one artificial variable per row left in the master
+        @test MFS.num_variables(out.rmlp) == out.available_cols + 4
+        # one source and one sink: only the sink row is kept
+        one = MnfpData(3, [(1, 2), (2, 3), (1, 3)], Float64[5 5 5], Float64[1 1 3], Float64[-4 0 4])
+        out = mnfp_cga(one, quiet=true)
+        @test length.(out.sources_con) == [0] && length.(out.sinks_con) == [1]
+        @test out.rmlp_obj ≈ 8.0
+        @test out.globally_optimal && !out.art_vars_in_sol
+    end
+
+    @testset "master: HiGHS primal simplex, no solve errors" begin
+        out = mnfp_cga(make_toy(), quiet=true)
+        @test MFS.get_attribute(out.rmlp, "simplex_strategy") == MFS.HIGHS_PRIMAL_SIMPLEX
+        # an optimizer given with attributes keeps its own settings
+        owa = MFS.optimizer_with_attributes(MFS.HiGHS.Optimizer, "presolve" => "off")
+        out = mnfp_cga(make_toy(), quiet=true, optimizer=owa)
+        @test MFS.get_attribute(out.rmlp, "simplex_strategy") != MFS.HIGHS_PRIMAL_SIMPLEX
+        @test out.rmlp_obj ≈ TOY_OPT
+        # with the dual simplex, the large artificial costs made HiGHS stop with OTHER_ERROR here
+        tight = generate_planar_grid_mnfp(vertex_amount=50, K=100, demand_density=0.2,
+            random_capacity_slack=0.7, base_capacity_slack=0.5, seed=3, quiet=true)
+        out = mnfp_cga(tight, quiet=true)
+        @test MFS.termination_status(out.rmlp) == MFS.MOI.OPTIMAL
+        @test out.globally_optimal
     end
 
     @testset "stale columns are deleted from the rmlp" begin
@@ -117,6 +156,14 @@ gen(; kw...) = generate_planar_grid_mnfp(; random_capacity_slack=0.5, base_capac
         MFS.shortest_paths!(dist, pred, out_arcs, heads, w, [1, 3], [0.0, -2.0])
         @test dist[4] == -1.0
         @test MFS.path_arcs(pred, A, 4) == [4]
+        # backward search (incoming arcs, tails): best path from every vertex to vertex 4
+        in_arcs = MFS.build_out_arcs([(j, i) for (i, j) in A], 4)
+        tails = [a[1] for a in A]
+        MFS.shortest_paths!(dist, pred, in_arcs, tails, w, [4], [0.0])
+        @test dist == [2.0, 1.0, 1.0, 0.0]
+        @test MFS.path_arcs_from(pred, A, 1) == [1, 2]
+        @test MFS.path_arcs_from(pred, A, 3) == [4]
+        @test isempty(MFS.path_arcs_from(pred, A, 4))
         # negative arc: label correcting branch gives the same as brute force
         wn = [1.0, -0.5, 2.0, 1.0, 5.0]
         MFS.shortest_paths!(dist, pred, out_arcs, heads, wn, [1], [0.0])
@@ -190,6 +237,8 @@ gen(; kw...) = generate_planar_grid_mnfp(; random_capacity_slack=0.5, base_capac
             @test out.globally_optimal
             check_feasible(inst, out.solution)
             @test out.rmlp_obj ≈ mnfp_lp(inst).obj rtol=1e-6
+            # one column per commodity and round reaches the same optimum
+            @test mnfp_cga(inst, quiet=true, multiple_columns=false).rmlp_obj ≈ out.rmlp_obj rtol=1e-6
         end
     end
 

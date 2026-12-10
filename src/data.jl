@@ -7,10 +7,58 @@ using Fontconfig
 using Colors
 using Serialization
 
-# LongCoord = Tuple{Tuple{Int64, Int64}, Tuple{Int64, Int64}}
-LongCoord = Tuple{Int64, Int64}
+# coordinates (first, last) of a long grid edge along a row or column
+const LongCoord = Tuple{Int64, Int64}
 
 
+"""checks dimensions and assumptions of the data given to `MnfpData`, throwing an `ArgumentError` if one fails"""
+function validate_mnfp_input(vertex_amount::Int64, A::Vector{Tuple{Int64, Int64}}, u::Matrix{Float64}, c::Matrix{Float64}, d::Matrix{Float64})
+    arc_amount = length(A)
+    k_amount = size(d, 1)
+
+    vertex_amount >= 1 || throw(ArgumentError("vertex_amount must be positive, got $(vertex_amount)"))
+    k_amount >= 1 || throw(ArgumentError("d must have at least one commodity (row)"))
+    size(d, 2) == vertex_amount || throw(ArgumentError("d must be K x vertex_amount = $(k_amount) x $(vertex_amount), got $(size(d))"))
+    size(u) == (1, arc_amount) || throw(ArgumentError("u must be 1 x |A| = 1 x $(arc_amount), got $(size(u))"))
+    size(c) == (k_amount, arc_amount) || throw(ArgumentError("c must be K x |A| = $(k_amount) x $(arc_amount), got $(size(c))"))
+
+    for (i, j) in A
+        (1 <= i <= vertex_amount && 1 <= j <= vertex_amount) || throw(ArgumentError("arc $((i, j)) has a vertex outside 1:$(vertex_amount)"))
+        i != j || throw(ArgumentError("self loop $((i, j)) is not allowed"))
+    end
+    allunique(A) || throw(ArgumentError("duplicate arcs in A: $(unique(filter(a -> count(==(a), A) > 1, A)))"))
+
+    all(>=(0.0), u) || throw(ArgumentError("capacities u must be nonnegative"))
+    all(>=(0.0), c) || throw(ArgumentError("costs c must be nonnegative"))
+
+    for k in 1:k_amount
+        total = sum(d[k, :])
+        scale = max(1.0, sum(abs, d[k, :]))
+        abs(total) <= 1e-9 * scale || throw(ArgumentError("demands of commodity $(k) do not balance (sum(d[$(k), :]) = $(total))"))
+    end
+    return nothing
+end
+
+"""
+    MnfpData(vertex_amount, A, u, c, d; locs_x=nothing, locs_y=nothing, bhratio=nothing,
+             guaranteed_planar=nothing, cols=nothing, rows=nothing)
+
+An instance of the Multicommodity Network Flow Problem.
+
+# Arguments
+- `vertex_amount::Int64`: vertices are `1:vertex_amount`.
+- `A::Vector{Tuple{Int64,Int64}}`: directed arcs `(i, j)`; no self loops or duplicates.
+- `u::Matrix{Float64}`: `1 x |A|` arc capacities, shared by all commodities.
+- `c::Matrix{Float64}`: `K x |A|` nonnegative arc costs per commodity.
+- `d::Matrix{Float64}`: `K x vertex_amount` demands: negative for sources (supply),
+  positive for sinks; each row must sum to zero.
+
+The keyword arguments only store display data (vertex positions and grid size) used by
+[`print_mnfp_graph`](@ref). The constructor throws an `ArgumentError` on inconsistent data.
+
+Derived fields include `K` (commodities), `S[k]` / `T[k]` (sources / sinks of commodity `k`)
+and `s`, `t` (super source and sink indices used by the pricing graph).
+"""
 struct MnfpData
     K::UnitRange{Int64}
     k_amount::Int64
@@ -40,18 +88,20 @@ struct MnfpData
 
     function MnfpData(vertex_amount::Int64, A::Vector{Tuple{Int64, Int64}}, u::Matrix{Float64}, c::Matrix{Float64}, d::Matrix{Float64}; locs_x::Union{Vector{Int64}, Nothing}=nothing, locs_y::Union{Vector{Int64}, Nothing}=nothing, bhratio::Union{Float64, Nothing}=nothing, guaranteed_planar::Union{Bool, Nothing}=nothing, cols::Union{Int64, Nothing}=nothing, rows::Union{Int64, Nothing}=nothing)
 
+        validate_mnfp_input(vertex_amount, A, u, c, d)
+
         V::UnitRange{Int64} = 1:vertex_amount
-        K::UnitRange{Int64} = 1:length(d[:, 1])
+        K::UnitRange{Int64} = 1:size(d, 1)
 
-        k_amount::Int64 = collect(K)[end]
+        k_amount::Int64 = length(K)
 
-        s::Int64 = max(V...)+1
-        t::Int64 = max(V...)+2
+        s::Int64 = vertex_amount+1
+        t::Int64 = vertex_amount+2
         V_st::Vector{Int64} = vcat(s, V, t)
 
         arc_amount::Int64 = length(A)
 
-        arc_to_cost::Vector{Dict{Tuple{Int64, Int64}, Float64}} = Dict{Tuple{Int64, Int64}, Int64}[Dict() for k in K]
+        arc_to_cost::Vector{Dict{Tuple{Int64, Int64}, Float64}} = Dict{Tuple{Int64, Int64}, Float64}[Dict{Tuple{Int64, Int64}, Float64}() for k in K]
         for k in K
             for (n, a) in enumerate(A)
                 arc_to_cost[k][a] = c[k,n]
@@ -117,9 +167,9 @@ struct MnfpData
 end
 
 """
-    print_mnfp_instance(mnfp::MnfpData)
+    print_mnfp_instance(mnfp::MnfpData; max_n_print=5)
 
-Print a summary of the MNFP instance.
+Print a summary of the MNFP instance, showing at most `max_n_print` items per section.
 """
 function print_mnfp_instance(mnfp::MnfpData; max_n_print::Int64=5)
 
@@ -154,28 +204,23 @@ function print_mnfp_instance(mnfp::MnfpData; max_n_print::Int64=5)
     end
 end
 
+"""formats a number for labels: integer when whole, otherwise rounded to 2 decimals"""
+fmt_label_number(x::Real)::String = isinteger(x) ? string(Int64(x)) : string(round(x, digits=2))
+
 function get_edge_labels(u, A; us::Union{Nothing, Matrix}=nothing, c::Union{Nothing, Matrix}=nothing, specific_k::Union{Int64, Nothing}=nothing, show_cost::Bool=false)
 
-    cap::Vector = Int64.(u[1, :])
+    cap::Vector{String} = fmt_label_number.(u[1, :])
 
-    got_int::Bool = true
-
-    used_cap::Vector = []
+    used_cap::Vector{String} = String[]
     if us !== nothing
-        try
-            used_cap = Int64.(us[1, :])
-        catch e
-            got_int = false
-            used_cap = round.(100*deepcopy(us[1, :]))./100
-        end
+        used_cap = fmt_label_number.(us[1, :])
     end
 
     if c !== nothing
         if specific_k !== nothing
-            acost = Int64.(c[specific_k, :])
-            scost = ["$(i)" for i in acost]
+            scost = fmt_label_number.(c[specific_k, :])
         else
-            scost = ["[$(Int64(minimum(c[:,i]))), $(Int64(maximum(c[:,i])))]" for i in 1:length(A)]
+            scost = ["[$(fmt_label_number(minimum(c[:,i]))), $(fmt_label_number(maximum(c[:,i])))]" for i in 1:length(A)]
         end
     else
         show_cost=false
@@ -256,7 +301,21 @@ function get_used_capacity(mnfp::MnfpData, solution; specific_k::Union{Int64, No
     return us
 end
 
-"""saves a graph plot of the MNFP instance to a file"""
+"""
+    print_mnfp_graph(mnfp::MnfpData; file_path="mnfp.png", solution=nothing, multi=false,
+                     multi_folder="mnfp_multi", specific_k=nothing, show_cost=true,
+                     locs_x=nothing, locs_y=nothing)
+
+Save a PNG picture of the instance to `file_path` (nothing is drawn if it is `nothing`).
+
+Vertices are labeled with their total demand (cyan: supply, orange: demand) and arcs with
+their capacity. If a `solution` (as returned by [`mnfp_cga`](@ref)) is given, arcs show
+`used/capacity` and are colored by how loaded they are.
+
+- `multi=true`: also save one picture per commodity, `k<k>.png`, in `multi_folder`.
+- `specific_k`: draw only commodity `specific_k` (with its arc costs if `show_cost`).
+- `locs_x`, `locs_y`: vertex positions; defaults to the instance's positions, or a spring layout.
+"""
 function print_mnfp_graph(
     mnfp::MnfpData; 
     file_path::Union{String, Nothing}="mnfp.png", 
@@ -269,7 +328,7 @@ function print_mnfp_graph(
     locs_y::Union{Vector, Nothing}=nothing,
     )
 
-    if isnothing(locs_x) || isnothing(locs_x)
+    if isnothing(locs_x) || isnothing(locs_y)
 
         if isnothing(mnfp.locs_x) || isnothing(mnfp.locs_y)
             locs_x, locs_y = spring_layout(mnfp.base_graph)
@@ -423,14 +482,7 @@ function print_mnfp_graph(
 
 
     if !(isnothing(file_path))
-        # draw(PNG(file_path, 5*cols*cm, 5*rows*cm), gplot(mnfp.base_graph, Float64.(locs_x), Float64.(locs_y), nodelabel=1:n, edgelinewidth=2,  nodelabelsize=40, nodesize=10, arrowlengthfrac=.02, edgelabel=edgelabel, edgelabelc=colorant"lightblue", edgelabelsize=6, edgestrokec=colorant"black", nodefillc=colorant"lightgrey"))
-        # draw(PDF(file_path, 5*cols*cm, 5*rows*cm), gplot(mnfp.base_graph, Float64.(locs_x), Float64.(locs_y), nodelabel=1:n, edgelinewidth=2,  nodelabelsize=40, nodesize=10, arrowlengthfrac=.02, edgelabel=edgelabel, edgelabelc=colorant"lightblue", edgelabelsize=6, edgestrokec=colorant"black", nodefillc=colorant"lightgrey"))
-        
-        if locs_x !== nothing
-            draw(PNG(file_path, 7*cols*cm, 7*rows*cm), gplot(mnfp.base_graph, locs_x, locs_y, nodelabel=nodelabel, edgelinewidth=2,  nodelabelsize=40, nodesize=12, arrowlengthfrac=.02, edgelabel=edgelabel, edgelabelc=edgelabelc, edgelabelsize=6, edgestrokec=colorant"gray20", nodefillc=nodefillc))
-        else
-            draw(PNG(file_path, 7*cols*cm, 7*rows*cm), gplot(mnfp.base_graph, locs_x, locs_y, nodelabel=nodelabel, edgelinewidth=2,  nodelabelsize=40, nodesize=12, edgelabel=edgelabel, edgelabelc=edgelabelc, edgelabelsize=6, edgestrokec=colorant"gray20", nodefillc=nodefillc))
-        end
+        draw(PNG(file_path, 7*cols*cm, 7*rows*cm), gplot(mnfp.base_graph, locs_x, locs_y, nodelabel=nodelabel, edgelinewidth=2,  nodelabelsize=40, nodesize=12, arrowlengthfrac=.02, edgelabel=edgelabel, edgelabelc=edgelabelc, edgelabelsize=6, edgestrokec=colorant"gray20", nodefillc=nodefillc))
     end
 end
 
@@ -494,11 +546,11 @@ function get_closest_arc(component1, component2, v_grid_loc)
     return best_arc
 end
 
-function random_split(value::Int, n::Int, allow_zero::Bool=false)
+function random_split(rng::AbstractRNG, value::Int, n::Int, allow_zero::Bool=false)
     
     if allow_zero
         # Generate n-1 random split points between 0 and value
-        split_points = sort(rand(0:value, n-1))
+        split_points = sort(rand(rng, 0:value, n-1))
         
         # Add boundaries
         boundaries = [0; split_points; value]
@@ -519,45 +571,52 @@ function random_split(value::Int, n::Int, allow_zero::Bool=false)
         
         # Distribute remaining value randomly
         for _ in 1:remaining
-            result[rand(1:n)] += 1
+            result[rand(rng, 1:n)] += 1
         end
         
         return result
     end
 end
 
-function get_distance_on_grid(v1, v2, v_grid_loc)
-    (i1, j1) = v_grid_loc[v1]
-    (i2, j2) = v_grid_loc[v2]
-
-    return sqrt((i1 - i2)^2 + (j1 - j2)^2)
-end
-
 """
-    generate_planar_grid_mnfp()
+    generate_planar_grid_mnfp(; vertex_amount=20, K=5, seed=nothing, rng=Random.default_rng(), ...)
 
-Generate a planar MNFP instance based on a grid graph. Returns a named Tuple with output data.
+Generate a random MNFP instance on a (mostly planar) grid graph. Generated instances are not
+guaranteed to be feasible, see [`harden_instance`](@ref).
+
+# Keyword arguments
+- `vertex_amount`: number of vertices; `K`: number of commodities.
+- `base_mult`: the grid has about `base_mult * vertex_amount` positions; `bhratio`: grid width/height ratio.
+- `supply_range`, `cost_range`: ranges of the supply per dealer and of the cost multiplier per arc.
+- `demand_density`: fraction of vertices that are sources or sinks of each commodity.
+- `random_capacity_slack`, `base_capacity_slack`: extra capacity added randomly / evenly.
+- `seed`: if given, a local `Xoshiro(seed)` is used (the global RNG is not touched);
+  otherwise `rng` is used.
+- `raw_data=true`: return a named tuple with the intermediate data instead of an [`MnfpData`](@ref).
+- `quiet=true`: do not print progress messages.
 """
 function generate_planar_grid_mnfp(; 
     vertex_amount::Int64 = 20,
     base_mult::Float64 = 3.0,
     bhratio::Float64 = 1.0,
     K::Int64 = 5,
-    capacity_range::Tuple{Float64,Float64}=(10.0, 50.0),
     supply_range::Tuple{Float64,Float64}=(1.0, 20.0),
     cost_range::Tuple{Float64,Float64}=(1.0, 2.0),
     demand_density::Float64=0.1,
     random_capacity_slack::Float64 = 0.2, # how much extra capacity to add randomly
     base_capacity_slack::Float64 = 1.0, # how much capacity to add overall
     seed::Union{Int64,Nothing}=nothing,
+    rng::AbstractRNG=Random.default_rng(),
     raw_data::Bool=false,
+    quiet::Bool=false,
     )
 
     #################################################################################################### data setup
     guaranteed_planar::Bool = true
 
+    # a seed creates a local generator, so the global one is not reseeded
     if !isnothing(seed)
-        Random.seed!(seed)
+        rng = Xoshiro(seed)
     end
 
     h::Int64 = 1
@@ -570,7 +629,7 @@ function generate_planar_grid_mnfp(;
 
     cols::Int64 = b
     rows::Int64 = h
-    println("making graph with $(vertex_amount) vertices in area $(b*h)")
+    !quiet && println("making graph with $(vertex_amount) vertices in area $(b*h)")
 
     A::Vector{Tuple{Int64,Int64}} = Tuple{Int64,Int64}[]
 
@@ -583,7 +642,7 @@ function generate_planar_grid_mnfp(;
     locs_x = Int64[]
     locs_y = Int64[]
 
-    kept = randperm(b*h)[1:vertex_amount]
+    kept = randperm(rng, b*h)[1:vertex_amount]
     sort!(kept)
 
 
@@ -677,7 +736,7 @@ function generate_planar_grid_mnfp(;
             # diagonal (down) neighbor
             if i < rows && j < cols && j > 1
                 # toss a coin to choose direction ()
-                if rand() > .5
+                if rand(rng) > .5
                     x=1
                 else
                     x=-1
@@ -696,7 +755,7 @@ function generate_planar_grid_mnfp(;
                 if a3 != 0
                     
                     # toss a coin to make a directed arc
-                    if rand() > .5
+                    if rand(rng) > .5
                         a = (a1, a3)
                     else
                         a = (a3, a1)
@@ -782,7 +841,7 @@ function generate_planar_grid_mnfp(;
     end
     
     if !(done)
-        println("ARC REMOVAL FAILED")
+        !quiet && println("ARC REMOVAL FAILED")
         guaranteed_planar=false
     end
 
@@ -810,7 +869,7 @@ function generate_planar_grid_mnfp(;
         
         if needs_in || needs_out
         
-            println("$(v) is alone")
+            !quiet && println("$(v) is alone")
             
             i, j = v_grid_loc[v]
 
@@ -836,13 +895,13 @@ function generate_planar_grid_mnfp(;
                             # new friend
                             
                             if needs_out && !((v, v_k) in v_out[v])
-                                println("adding arc $((v,v_k))")
+                                !quiet && println("adding arc $((v,v_k))")
                                 push!(A, (v, v_k))
                                 push!(v_in[v_k], (v, v_k))
                                 push!(v_out[v], (v, v_k))
                             end
                             if needs_in && !((v_k, v) in v_in[v])
-                                println("adding arc $((v_k, v))")
+                                !quiet && println("adding arc $((v_k, v))")
                                 push!(A, (v_k, v))
                                 push!(v_in[v], (v_k, v))
                                 push!(v_out[v_k], (v_k, v))
@@ -879,11 +938,15 @@ function generate_planar_grid_mnfp(;
 
         if isempty(v_in[v])
             push!(A, (a[2], a[1]))
-            println("adding edge $((a[2], a[1])) to ensure connectivity for $(v)")
+            push!(v_in[a[1]], (a[2], a[1]))
+            push!(v_out[a[2]], (a[2], a[1]))
+            !quiet && println("adding edge $((a[2], a[1])) to ensure connectivity for $(v)")
         end
         if isempty(v_out[v])
             push!(A, a)
-            println("adding edge $(a) to ensure connectivity for $(v)") 
+            push!(v_out[a[1]], a)
+            push!(v_in[a[2]], a)
+            !quiet && println("adding edge $(a) to ensure connectivity for $(v)") 
         end
         
     end
@@ -907,13 +970,18 @@ function generate_planar_grid_mnfp(;
         
         guaranteed_planar=false
 
-        println("graph has $(length(components)) components, connecting...")
+        !quiet && println("graph has $(length(components)) components, connecting...")
         
         component1, component2 = components[1:2]
         a = get_closest_arc(component1, component2, v_grid_loc)
-        println("adding edge $(a)")
-        push!(A, a)
-        push!(A, (a[2], a[1]))
+        !quiet && println("adding edge $(a)")
+        for new_a in (a, (a[2], a[1]))
+            if !(new_a in A)
+                push!(A, new_a)
+                push!(v_out[new_a[1]], new_a)
+                push!(v_in[new_a[2]], new_a)
+            end
+        end
 
         add_edge!(base_graph, a[1], a[2])
         add_edge!(base_graph, a[2], a[1])
@@ -921,33 +989,9 @@ function generate_planar_grid_mnfp(;
     end
 
     if !(done)
-        println("FAILED TO ENSURE CONNECTIVITY")
+        !quiet && println("FAILED TO ENSURE CONNECTIVITY")
     end
 
-    ############################################################################################## extra arcs
-
-
-    # extra_arc_amount = 0
-
-    # arcs_not_in_graph = []
-    # for i in 1:vertex_amount
-    #     for j in 1:vertex_amount
-    #         if i == j
-    #             continue
-    #         end
-    #         if !((i, j) in A) 
-    #             push!(arcs_not_in_graph, (i,j))
-    #         end
-    #     end
-    # end
-
-    # new_arcs = randperm(arcs_not_in_graph)[1:extra_arc_amount]
-
-    # for a in new_arcs
-    #     push!(A, a)
-    # end
-
-    
     ############################################################################################### generate capacities, costs and demands
     
     sort!(A)
@@ -972,7 +1016,7 @@ function generate_planar_grid_mnfp(;
         # randomly choose sources and sinks
         if single_s_or_t
             
-            if rand() < 0.5
+            if rand(rng) < 0.5
                 num_sources += num_of_dealers-2
             else
                 num_sinks += num_of_dealers-2
@@ -980,7 +1024,7 @@ function generate_planar_grid_mnfp(;
         
         else
             for i in 1:num_of_dealers-2
-                if rand() < 0.5
+                if rand(rng) < 0.5
                     num_sources += 1
                 else
                     num_sinks += 1
@@ -990,18 +1034,18 @@ function generate_planar_grid_mnfp(;
 
         # num_sinks, num_sources = num_sources, num_sinks
 
-        sources = randperm(vertex_amount)[1:num_sources]
+        sources = randperm(rng, vertex_amount)[1:num_sources]
         remaining = setdiff(1:vertex_amount, sources)
-        # sinks = remaining[randperm(length(remaining))[1:min(num_sinks, length(remaining))]]
-        sinks = remaining[randperm(length(remaining))[1:num_sinks]]
+        # sinks = remaining[randperm(rng, length(remaining))[1:min(num_sinks, length(remaining))]]
+        sinks = remaining[randperm(rng, length(remaining))[1:num_sinks]]
         
         # Total supply
         # total_supply = rand(supply_range[1]:0.5:supply_range[2])
-        total_supply::Float64 = rand(supply_range[1]:supply_range[2])*max(num_sinks, num_sources)
+        total_supply::Float64 = rand(rng, supply_range[1]:supply_range[2])*max(num_sinks, num_sources)
 
         # split total supply among sources and sinks
-        supply_split = random_split(round(Int64, total_supply), num_sources)
-        demand_split = random_split(round(Int64, total_supply), num_sinks)
+        supply_split = random_split(rng, round(Int64, total_supply), num_sources)
+        demand_split = random_split(rng, round(Int64, total_supply), num_sinks)
         
         for (i, s) in enumerate(sources)
             d[k, s] = -supply_split[i]
@@ -1022,11 +1066,11 @@ function generate_planar_grid_mnfp(;
 
     for v in 1:vertex_amount
         if isempty(v_in[v])
-            println("vertex $(v) has no incoming arcs")
+            !quiet && println("vertex $(v) has no incoming arcs")
             continue
         end
         if isempty(v_out[v])
-            println("vertex $(v) has no outgoing arcs")
+            !quiet && println("vertex $(v) has no outgoing arcs")
         end 
     end
 
@@ -1067,11 +1111,11 @@ function generate_planar_grid_mnfp(;
     demand_sum::Float64 = sum(total_vertex_demand)
 
     # Generate arc costs per commodity
-    c::Matrix{Float64} = rand(cost_range[1]:0.1:cost_range[2], K, m)
+    c::Matrix{Float64} = rand(rng, cost_range[1]:0.1:cost_range[2], K, m)
 
     base_cost::Vector{Float64} = Float64[]
     for a in A
-        push!(base_cost, 10*get_distance_on_grid(a[1], a[2], v_grid_loc))
+        push!(base_cost, 10*get_dist_on_grid(a[1], a[2], v_grid_loc))
     end
 
     for k in 1:K
@@ -1088,7 +1132,7 @@ function generate_planar_grid_mnfp(;
         u[1, i] = min_capacity_per_arc[a] + base_capacity
     end
 
-    for i in rand(1:m, round(Int64, random_capacity_slack*demand_sum))
+    for i in rand(rng, 1:m, round(Int64, random_capacity_slack*demand_sum))
         u[1, i] += 1.0
     end
 
@@ -1097,7 +1141,6 @@ function generate_planar_grid_mnfp(;
             vertex_amount=vertex_amount,
             bhratio=bhratio,
             K=K,
-            capacity_range=capacity_range,
             supply_range=supply_range,
             cost_range=cost_range,
             demand_density=demand_density,
@@ -1142,10 +1185,10 @@ function generate_planar_grid_mnfp(;
     end
 end
 
-function save_instance(mnfp_instance::MnfpData, mod::String, instance_base_path::String, instance_base_img_path::String, instance_counter::Int64; multi_k::Bool=true)
+function save_instance(mnfp_instance::MnfpData, mod::String, instance_base_path::String, instance_base_img_path::String, instance_counter::Int64; multi_k::Bool=true, quiet::Bool=false)
     suffix::String = "$(instance_counter)$(mod)"
     
-    save_mnfp(mnfp_instance, "$(instance_base_path)_$(suffix).jls")
+    save_mnfp(mnfp_instance, "$(instance_base_path)_$(suffix).jls", quiet=quiet)
 
     if !isdir("$(instance_base_img_path)_$(suffix)")
         mkdir("$(instance_base_img_path)_$(suffix)")
@@ -1155,7 +1198,20 @@ function save_instance(mnfp_instance::MnfpData, mod::String, instance_base_path:
 
 end
 
-function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_base_img_path; max_iter::Int64=200, max_time::Int64=5, multi_k::Bool=True, instance_counter::Int64=1)
+"""
+    harden_instance(mnfp_instance, instance_base_path, instance_base_img_path; max_iter=200,
+                    max_time=5, multi_k=true, instance_counter=1, quiet=false, verbose=false)
+
+Change the capacities of `mnfp_instance` (in place) to make it harder while keeping it feasible.
+
+Each iteration solves the instance with [`mnfp_cga`](@ref) (time limit `max_time`): infeasible
+instances get more capacity, feasible ones have the capacity of their most loaded arcs cut.
+Instances are saved as `.jls` files at `instance_base_path` and pictures at
+`instance_base_img_path` (one per commodity if `multi_k`), with suffix `b` for the best one
+found, or `h`/`m`/`e` (hard, medium, easy) when an instance hits the time limit.
+At the end the instance's capacities are set to the best ones found.
+"""
+function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_base_img_path; max_iter::Int64=200, max_time::Real=5, multi_k::Bool=true, instance_counter::Int64=1, quiet::Bool=false, verbose::Bool=false)
 
 
     ############################################# ITERATING
@@ -1166,7 +1222,7 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
     frozen = Int64[]
     hard_found = false
 
-    println("initial u: ", mnfp_instance.u)
+    !quiet && println("initial u: ", mnfp_instance.u)
 
     iter = 0
     while !(hard_found) && iter < max_iter
@@ -1175,14 +1231,21 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
         ##################### solve the instance
         # save_mnfp(mnfp_instance, "current_instance.jls")
 
-        passed_time = @elapsed rmlp, solution, rmlp_obj, opt_failed, art_vars_in_sol, globally_optimal, hit_time_limit, pi_bar = mnfp_cga(mnfp_instance, quiet=false, verbose=false, max_time=max_time)
+        cga_out = nothing
+        passed_time = @elapsed cga_out = mnfp_cga(mnfp_instance, quiet=quiet, verbose=verbose, max_time=max_time)
+        rmlp = cga_out.rmlp
+        solution = cga_out.solution
+        opt_failed = cga_out.opt_failed
+        art_vars_in_sol = cga_out.art_vars_in_sol
+        hit_time_limit = cga_out.hit_time_limit
+        pi_bar = cga_out.pi_bar
 
         # println("solution: ", solution)
 
         us = get_used_capacity(mnfp_instance, solution)
         diff = mnfp_instance.u - us
 
-        println("\n",iter, " last diffsum: ", sum(diff), " time: ", passed_time, " seconds")
+        !quiet && println("\n",iter, " last diffsum: ", sum(diff), " time: ", passed_time, " seconds")
 
         ###################### check usefulness
         if opt_failed
@@ -1191,20 +1254,20 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
             if hit_time_limit && !(art_vars_in_sol) && termination_status(rmlp) == MOI.OPTIMAL
 
                 # save instance
-                save_instance(mnfp_instance, "h", instance_base_path, instance_base_img_path, instance_counter, multi_k=multi_k)
+                save_instance(mnfp_instance, "h", instance_base_path, instance_base_img_path, instance_counter, multi_k=multi_k, quiet=quiet)
                 
 
                 # easy it to generate medium and easy
                 for (i, a) in enumerate(mnfp_instance.A)
                     mnfp_instance.u[1, i] = ceil(1.1*mnfp_instance.u[1, i])
                 end
-                save_instance(mnfp_instance, "m", instance_base_path, instance_base_img_path, instance_counter, multi_k=multi_k)
+                save_instance(mnfp_instance, "m", instance_base_path, instance_base_img_path, instance_counter, multi_k=multi_k, quiet=quiet)
 
                 
                 for (i, a) in enumerate(mnfp_instance.A)
                     mnfp_instance.u[1, i] = ceil(1.1*mnfp_instance.u[1, i])
                 end
-                save_instance(mnfp_instance, "e", instance_base_path, instance_base_img_path, instance_counter, multi_k=multi_k)
+                save_instance(mnfp_instance, "e", instance_base_path, instance_base_img_path, instance_counter, multi_k=multi_k, quiet=quiet)
 
                 hard_found = true            
                 
@@ -1212,13 +1275,13 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
                 
             else # instance is infeasible, or we are not sure if it is feasible (treat as infeasible)
 
-                println("treating infeasibility")
+                !quiet && println("treating infeasibility")
                 
                 for (i, a) in enumerate(mnfp_instance.A)
                     mnfp_instance.u[1, i] += 1.0
 
-                    if pi_bar[i] < -1e10 # too tight, causing infeasibility
-                        println("increased u_$(a) to avoid infeasibility")
+                    if pi_bar[i] < TIGHT_DUAL_THRESHOLD # too tight, causing infeasibility (dual near artificial var penalty)
+                        !quiet && println("increased u_$(a) to avoid infeasibility")
                         
                         # if !(i in frozen)
                         #     push!(frozen, i)
@@ -1234,12 +1297,12 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
         else # we found a feasible instance that can be solved within max_time 
 
             if length(frozen) == mnfp_instance.arc_amount
-                println("froze all arcs")
+                !quiet && println("froze all arcs")
                 break
             end
             
             # neither -inf nor 0
-            useful = filter(x -> x < -1e-10 && x > -1e10, pi_bar) # filtering x < -1e10 is redundant, but no harm
+            useful = filter(x -> x < -1e-10 && x > TIGHT_DUAL_THRESHOLD, pi_bar) # filtering the threshold is redundant, but no harm
             score = 0.0
             if useful != []
                 # score = -sum(useful)*std(useful)
@@ -1247,11 +1310,11 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
             end
             
             if score > best_score 
-                println("new best score: $(score) / $(mnfp_instance.arc_amount), new u: $(mnfp_instance.u)")
+                !quiet && println("new best score: $(score) / $(mnfp_instance.arc_amount), new u: $(mnfp_instance.u)")
                 best_u = deepcopy(mnfp_instance.u)
                 best_score = score
 
-                save_instance(mnfp_instance, "b", instance_base_path, instance_base_img_path, instance_counter, multi_k=multi_k)
+                save_instance(mnfp_instance, "b", instance_base_path, instance_base_img_path, instance_counter, multi_k=multi_k, quiet=quiet)
 
                 # save_mnfp(mnfp_instance, "best_instance.jls")
                 # save_solution(solution, "best_solution.jls")
@@ -1262,13 +1325,13 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
                 # end
 
             else # return to the best found instance
-                println("rolling back to previous best instance")
+                !quiet && println("rolling back to previous best instance")
                 for (i, a) in enumerate(mnfp_instance.A)
                     mnfp_instance.u[1, i] = best_u[1, i] 
                 end
             end
 
-            println("adjusting looseness")
+            !quiet && println("adjusting looseness")
             # for (i, a) in enumerate(mnfp_instance.A)
             #     if us[1, i] > 0 
 
@@ -1316,43 +1379,43 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
         end
         
         if max_iter == iter
-            println("maximum iter reached")
+            !quiet && println("maximum iter reached")
         end
     end
-    println("done searching")
-
-    # passed_time = @elapsed rmlp, solution, rmlp_obj, opt_failed, art_vars_in_sol, globally_optimal, hit_time_limit, pi_bar = mnfp_cga(mnfp_instance, quiet=false, verbose=false, full_output=true)
-
-    # println("\n\ntime: $(passed_time)")
-    # # println("solution: $(solution)")
-    # println("rmlp_obj: $(rmlp_obj)")
-    # println("opt_failed: $(opt_failed)")
-    # println("pi_bar: $(pi_bar)")
+    !quiet && println("done searching")
 
     #############################################
 
     for (i, a) in enumerate(mnfp_instance.A)
         mnfp_instance.u[1, i] = best_u[1, i] 
     end
-    # return rmlp
 end
 
 
 
-# Serialize an instance struct to a file
-function save_mnfp(obj, filename::String)
+"""
+    save_mnfp(obj, filename; quiet=false)
+
+Serialize an instance (or any object) to `filename` with Julia's `Serialization`.
+Files may not load in other Julia or package versions; use [`write_mnfp_txt`](@ref) for a portable format.
+"""
+function save_mnfp(obj, filename::String; quiet::Bool=false)
     open(filename, "w") do io
         serialize(io, obj)
     end
-    println("Saved to $filename")
+    !quiet && println("Saved to $filename")
 end
 
-# Serialize a solution struct to a file
-function save_solution(obj, filename::String)
+"""
+    save_solution(solution, filename; quiet=false)
+
+Serialize a solution (e.g. `mnfp_cga(...).solution`) to `filename`.
+"""
+function save_solution(obj, filename::String; quiet::Bool=false)
     open(filename, "w") do io
         serialize(io, obj)
     end
-    println("Saved to $filename")
+    !quiet && println("Saved to $filename")
 end
 
 # read instance from txt
@@ -1481,23 +1544,36 @@ function read_mnfp(filename::String)
     # )
 end
 
-# Load a struct from a file
-function load_mnfp(filename::String)
+"""
+    load_mnfp(filename; quiet=false)
 
-    if filename[end-3:end] == ".txt"
+Load an instance from a `.txt` file (see [`write_mnfp_txt`](@ref)) or deserialize any other
+file written by [`save_mnfp`](@ref) / [`save_solution`](@ref). Only deserialize trusted files.
+"""
+function load_mnfp(filename::String; quiet::Bool=false)
+
+    if endswith(filename, ".txt")
         return read_mnfp(filename)
     else
 
         obj = open(filename, "r") do io
             deserialize(io)
         end
-        println("Loaded from $filename")
+        !quiet && println("Loaded from $filename")
         return obj
 
     end
 end
 
-function write_mnfp_txt(filename::String, mnfp_instance::MnfpData)
+"""
+    write_mnfp_txt(filename, mnfp_instance; quiet=false)
+
+Write the instance as a text file with header lines (`num_nodes`, `num_arcs`, `density`,
+`num_commodities`) followed by `SOURCES_SECTION`, `SINKS_SECTION` (`k v demand`),
+`COSTS_SECTION` (`k i j cost`) and `CAPACITY_SECTION` (`i j capacity`).
+Display data (vertex positions) is not saved.
+"""
+function write_mnfp_txt(filename::String, mnfp_instance::MnfpData; quiet::Bool=false)
     
     vertex_amount::Int = mnfp_instance.vertex_amount
     A::Vector{Tuple{Int,Int}} = mnfp_instance.A
@@ -1551,5 +1627,5 @@ function write_mnfp_txt(filename::String, mnfp_instance::MnfpData)
         end
     end
     
-    println("MNFP instance written to $filename")
+    !quiet && println("MNFP instance written to $filename")
 end

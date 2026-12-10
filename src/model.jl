@@ -8,7 +8,13 @@ using HiGHS
 # include("data.jl")
 
 # auxiliary stuff
-SPINLOCK = Threads.SpinLock()
+const RMLP_LOCK = ReentrantLock()
+
+# penalty of the artificial variables in the rmlp
+const ART_PENALTY = 1e9
+
+# capacity duals below this are caused by the artificial variables (instance too tight)
+const TIGHT_DUAL_THRESHOLD = -1e-3 * ART_PENALTY
 
 # custom types
 
@@ -220,8 +226,7 @@ function mnfp_cga(
         available_cols::Int64
     }
 
-    # M::Float64 = 1e6
-    M::Float64 = 1e9
+    M::Float64 = ART_PENALTY
     max_iter::Int64=1e9
 
     ################################################ read instance
@@ -311,11 +316,11 @@ function mnfp_cga(
     max_initial::Int64 = dealers_amount
     # max_initial::Int64 = 99999999999
     # max_initial::Int64 = -1 
-    current_initial::Int64 = 1
+    current_initial = Threads.Atomic{Int64}(1) # shared between threads
 
     Threads.@threads for k in biased_K 
 
-        if current_initial >= max_initial
+        if current_initial[] >= max_initial
             break
         end
 
@@ -344,7 +349,7 @@ function mnfp_cga(
         ################### every s -> every t
         # for (m, x) in enumerate(S[k])
         for m in 1:length(S[k])
-            if current_initial >= max_initial
+            if current_initial[] >= max_initial
                 break
             end
             
@@ -371,14 +376,14 @@ function mnfp_cga(
                 used_arcs::Array{Tuple{Int64, Int64}} = Tuple{Int64, Int64}[]
                 lambda_cost::Float64 = get_used_arcs_and_cost(new_lambda_vertices, used_arcs, arc_to_cost[k])
 
-                Threads.lock(SPINLOCK) do 
+                lock(RMLP_LOCK) do 
                     push!(lambdas_used_arcs[k], used_arcs)
                     push!(lambdas_cost[k], lambda_cost)
                     push!(lambdas_vertices[k], new_lambda_vertices)
     
-                    current_initial += 1
+                    Threads.atomic_add!(current_initial, 1)
                 end
-                if current_initial >= max_initial
+                if current_initial[] >= max_initial
                     break
                 end
 
@@ -496,22 +501,17 @@ function mnfp_cga(
         
         # optimize master
         optimize!(rmlp)
-        optimal = termination_status(rmlp) in [MOI.OPTIMAL, MOI.ALMOST_INFEASIBLE, MOI.ALMOST_DUAL_INFEASIBLE]
+        optimal = termination_status(rmlp) in (MOI.OPTIMAL, MOI.ALMOST_OPTIMAL)
         rmlp_time += solve_time(rmlp)
-        rmlp_obj = objective_value(rmlp)
 
-        elapsed_time = time() - elapsed_time_start
-        if elapsed_time > max_time
-            !quiet && println("reached time limit")
-            hit_time_limit = true
-            break
-        end
-
-        # check if it is feasible
+        # check if it is feasible (objective and duals are only valid if optimal)
         if !(optimal)
-            !quiet && println("rmlp infeasible")
+            !quiet && println("rmlp not solved to optimality: $(termination_status(rmlp))")
+            elapsed_time = time() - elapsed_time_start
             break
         end
+
+        rmlp_obj = objective_value(rmlp)
 
         ############################################# extract model data
         aux::Float64 = time()
@@ -528,6 +528,14 @@ function mnfp_cga(
         n_bar = Vector{Float64}[dual.(sources[k]) for k in K]
 
         #############################################
+
+        # time limit is checked after extracting the data, so solution and rmlp_obj come from the same rmlp solve
+        elapsed_time = time() - elapsed_time_start
+        if elapsed_time > max_time
+            !quiet && println("reached time limit")
+            hit_time_limit = true
+            break
+        end
 
 
         # clean lambdas
@@ -620,7 +628,7 @@ function mnfp_cga(
                 push!(lambdas_used_arcs[k], used_arcs)
                 push!(lambdas_cost[k], lambda_cost)
 
-                Threads.lock(SPINLOCK) do 
+                lock(RMLP_LOCK) do 
                     add_lambda_to_rmlp(rmlp, k, lambda_cost, new_lambda_vertices, used_arcs, S, T, lambdas_ref, capacity_con, last_used_col)
                     cols_gen += 1
                 end

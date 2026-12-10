@@ -154,28 +154,23 @@ function print_mnfp_instance(mnfp::MnfpData; max_n_print::Int64=5)
     end
 end
 
+"""formats a number for labels: integer when whole, otherwise rounded to 2 decimals"""
+fmt_label_number(x::Real)::String = isinteger(x) ? string(Int64(x)) : string(round(x, digits=2))
+
 function get_edge_labels(u, A; us::Union{Nothing, Matrix}=nothing, c::Union{Nothing, Matrix}=nothing, specific_k::Union{Int64, Nothing}=nothing, show_cost::Bool=false)
 
-    cap::Vector = Int64.(u[1, :])
+    cap::Vector{String} = fmt_label_number.(u[1, :])
 
-    got_int::Bool = true
-
-    used_cap::Vector = []
+    used_cap::Vector{String} = String[]
     if us !== nothing
-        try
-            used_cap = Int64.(us[1, :])
-        catch e
-            got_int = false
-            used_cap = round.(100*deepcopy(us[1, :]))./100
-        end
+        used_cap = fmt_label_number.(us[1, :])
     end
 
     if c !== nothing
         if specific_k !== nothing
-            acost = Int64.(c[specific_k, :])
-            scost = ["$(i)" for i in acost]
+            scost = fmt_label_number.(c[specific_k, :])
         else
-            scost = ["[$(Int64(minimum(c[:,i]))), $(Int64(maximum(c[:,i])))]" for i in 1:length(A)]
+            scost = ["[$(fmt_label_number(minimum(c[:,i]))), $(fmt_label_number(maximum(c[:,i])))]" for i in 1:length(A)]
         end
     else
         show_cost=false
@@ -269,7 +264,7 @@ function print_mnfp_graph(
     locs_y::Union{Vector, Nothing}=nothing,
     )
 
-    if isnothing(locs_x) || isnothing(locs_x)
+    if isnothing(locs_x) || isnothing(locs_y)
 
         if isnothing(mnfp.locs_x) || isnothing(mnfp.locs_y)
             locs_x, locs_y = spring_layout(mnfp.base_graph)
@@ -1155,7 +1150,7 @@ function save_instance(mnfp_instance::MnfpData, mod::String, instance_base_path:
 
 end
 
-function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_base_img_path; max_iter::Int64=200, max_time::Int64=5, multi_k::Bool=True, instance_counter::Int64=1)
+function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_base_img_path; max_iter::Int64=200, max_time::Int64=5, multi_k::Bool=true, instance_counter::Int64=1)
 
 
     ############################################# ITERATING
@@ -1175,7 +1170,14 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
         ##################### solve the instance
         # save_mnfp(mnfp_instance, "current_instance.jls")
 
-        passed_time = @elapsed rmlp, solution, rmlp_obj, opt_failed, art_vars_in_sol, globally_optimal, hit_time_limit, pi_bar = mnfp_cga(mnfp_instance, quiet=false, verbose=false, max_time=max_time)
+        cga_out = nothing
+        passed_time = @elapsed cga_out = mnfp_cga(mnfp_instance, quiet=false, verbose=false, max_time=max_time)
+        rmlp = cga_out.rmlp
+        solution = cga_out.solution
+        opt_failed = cga_out.opt_failed
+        art_vars_in_sol = cga_out.art_vars_in_sol
+        hit_time_limit = cga_out.hit_time_limit
+        pi_bar = cga_out.pi_bar
 
         # println("solution: ", solution)
 
@@ -1217,7 +1219,7 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
                 for (i, a) in enumerate(mnfp_instance.A)
                     mnfp_instance.u[1, i] += 1.0
 
-                    if pi_bar[i] < -1e10 # too tight, causing infeasibility
+                    if pi_bar[i] < TIGHT_DUAL_THRESHOLD # too tight, causing infeasibility (dual near artificial var penalty)
                         println("increased u_$(a) to avoid infeasibility")
                         
                         # if !(i in frozen)
@@ -1239,7 +1241,7 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
             end
             
             # neither -inf nor 0
-            useful = filter(x -> x < -1e-10 && x > -1e10, pi_bar) # filtering x < -1e10 is redundant, but no harm
+            useful = filter(x -> x < -1e-10 && x > TIGHT_DUAL_THRESHOLD, pi_bar) # filtering the threshold is redundant, but no harm
             score = 0.0
             if useful != []
                 # score = -sum(useful)*std(useful)
@@ -1484,7 +1486,7 @@ end
 # Load a struct from a file
 function load_mnfp(filename::String)
 
-    if filename[end-3:end] == ".txt"
+    if endswith(filename, ".txt")
         return read_mnfp(filename)
     else
 

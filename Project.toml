@@ -1,7 +1,7 @@
 name = "MultiFlowSolver"
 uuid = "0b348230-5aa4-480a-91ab-d06d9d41a8e5"
 authors = ["Daniel Araujo <dc_junior@id.uff.br>"]
-version = "0.1.0"
+version = "0.2.0"
 
 [deps]
 Cairo = "159f3aea-2a34-519c-b102-8c37f9878175"
@@ -17,6 +17,7 @@ Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 Serialization = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
 
 [compat]
+Aqua = "0.8"
 Cairo = "^1"
 Colors = "^0.13"
 Compose = "^0.9"
@@ -27,11 +28,13 @@ HiGHS = "^1"
 LinearAlgebra = "^1"
 Random = "^1"
 Serialization = "^1"
+Test = "^1"
 julia = "^1.10"
 JuMP = "^1"
 
 [extras]
+Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Test"]
+test = ["Aqua", "Test"]

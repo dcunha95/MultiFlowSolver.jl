@@ -38,18 +38,35 @@ d::Matrix{Float64} = [
 mnfp_instance = MnfpData(vertex_amount, A, u, c, d)
 ```
 
+The constructor checks the data: dimensions, arcs (no self loops or duplicates), nonnegative capacities and costs, and that each commodity's demands sum to zero.
+
 Call the `mnfp_cga` function to solve it:
 
 ```julia
 out = mnfp_cga(mnfp_instance, max_time=1200)
-out.rmlp_obj
+out.rmlp_obj           # 67.0
+out.globally_optimal   # true: no column with negative reduced cost is left
+out.art_vars_in_sol    # false: the instance is feasible
+out.solution[1]        # Dict(arc => flow) of commodity 1
+get_solution_cost(mnfp_instance, out.solution)
 ```
 
-The HiGHS optimizer is used by default. If another is desired, pass it as a parameter:
+Pass `quiet=true` to silence the progress log. Columns unused for more than `max_unused_iterations` consecutive iterations (default 10) are deleted from the master problem; `max_unused_iterations=0` keeps all of them. Results do not depend on the number of threads.
+
+The HiGHS optimizer is used by default. If another is desired, pass it as a parameter, with or without attributes:
 
 ```julia
 using CPLEX
 out = mnfp_cga(mnfp_instance, max_time=1200, optimizer=CPLEX.Optimizer)
+out = mnfp_cga(mnfp_instance, optimizer=optimizer_with_attributes(CPLEX.Optimizer, "CPX_PARAM_THREADS" => 1))
+```
+
+To compare with the arc-flow (compact) formulation, use `mnfp_lp`:
+
+```julia
+lp = mnfp_lp(mnfp_instance)
+lp.obj       # 67.0 (NaN if not solved to optimality, see lp.status)
+lp.solution  # same format as out.solution
 ```
 
 ## Serialization
@@ -58,7 +75,7 @@ The package comes with the functions `save_mnfp`, `save_solution`, `load_mnfp` a
 
 ```julia
 
-save_mnfp(mnfp_instance, "instance.jls")
+save_mnfp(mnfp_instance, "instance.jls")      # quiet=true to skip the "Saved to" message
 save_solution(out.solution, "instance_solution.jls")
 
 load_mnfp("instance.jls")
@@ -67,7 +84,7 @@ write_mnfp_txt("instance.txt", mnfp_instance)
 load_mnfp("instance.txt")
 ```
 
-Functions `save_mnfp`, `save_solution` are simple serialization into `.jls` objects. `write_mnfp_txt` saves the instance exclusively as a text file (note that there is a small data loss in terms of display data). Finally, `load_mnfp` reads both `.jls` files and `.txt` files.
+Functions `save_mnfp`, `save_solution` are simple serialization into `.jls` objects (these may not load in other Julia or package versions, and should only be loaded from trusted sources). `write_mnfp_txt` saves the instance exclusively as a text file (note that there is a small data loss in terms of display data). Finally, `load_mnfp` reads both `.jls` files and `.txt` files.
 
 ## Random Instance Creation
 
@@ -79,6 +96,8 @@ mnfp_instance = generate_planar_grid_mnfp(
     K=20,
     random_capacity_slack=0.5,
     base_capacity_slack=20.0,
+    seed=1,      # optional: reproducible instance (uses a local RNG; or pass rng=...)
+    quiet=true,  # optional: no progress messages
 )
 out = mnfp_cga(mnfp_instance)
 out.rmlp_obj

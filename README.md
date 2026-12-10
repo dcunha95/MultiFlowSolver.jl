@@ -53,12 +53,17 @@ get_solution_cost(mnfp_instance, out.solution)
 
 Pass `quiet=true` to silence the progress log. Columns unused for more than `max_unused_iterations` consecutive iterations (default 10) are deleted from the master problem; `max_unused_iterations=0` keeps all of them. Results do not depend on the number of threads.
 
-The HiGHS optimizer is used by default. If another is desired, pass it as a parameter, with or without attributes:
+Each pricing round adds, for each commodity, the best path to every sink (or from every source, when it has more sources than sinks) with negative reduced cost. Pass `multiple_columns=false` to add only the best path of each commodity.
+
+The HiGHS optimizer is used by default, and it solves the master problem with the primal simplex method (`"simplex_strategy" => 4`): after columns are added, the previous basis stays primal feasible, so this re-solves much faster than HiGHS's default dual simplex. If another optimizer is desired, pass it as a parameter, with or without attributes. Optimizers passed this way keep their own settings, so include `"simplex_strategy" => 4` when passing HiGHS with attributes, and consider `multiple_columns=false` for optimizers that re-solve with the dual simplex:
 
 ```julia
 using CPLEX
 out = mnfp_cga(mnfp_instance, max_time=1200, optimizer=CPLEX.Optimizer)
 out = mnfp_cga(mnfp_instance, optimizer=optimizer_with_attributes(CPLEX.Optimizer, "CPX_PARAM_THREADS" => 1))
+
+using HiGHS
+out = mnfp_cga(mnfp_instance, optimizer=optimizer_with_attributes(HiGHS.Optimizer, "simplex_strategy" => 4, "presolve" => "off"))
 ```
 
 To compare with the arc-flow (compact) formulation, use `mnfp_lp`:

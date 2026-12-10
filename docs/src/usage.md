@@ -22,7 +22,11 @@ lp.obj                 # 67.0
 ```
 
 Any JuMP optimizer can be used through the `optimizer` keyword, e.g.
-`optimizer=optimizer_with_attributes(HiGHS.Optimizer, "presolve" => "off")`.
+`optimizer=optimizer_with_attributes(HiGHS.Optimizer, "simplex_strategy" => 4, "presolve" => "off")`.
+The default HiGHS optimizer solves the master problem with the primal simplex method
+(`"simplex_strategy" => 4`), which re-solves fastest after columns are added; optimizers passed
+with attributes keep their own settings. `multiple_columns=false` adds only the best path of each
+commodity per pricing round, instead of one path per sink (or source) with negative reduced cost.
 
 ## Random instances
 

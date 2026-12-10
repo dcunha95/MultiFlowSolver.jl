@@ -6,6 +6,9 @@ using HiGHS
 # default penalty of the artificial variables in the rmlp
 const ART_PENALTY = 1e9
 
+# HiGHS `simplex_strategy` value of the primal simplex method, used for the restricted master
+const HIGHS_PRIMAL_SIMPLEX = 4
+
 # capacity duals below this are caused by the artificial variables (instance too tight)
 const TIGHT_DUAL_THRESHOLD = -1e-3 * ART_PENALTY
 
@@ -135,6 +138,21 @@ function path_arcs(pred::Vector{Int}, A::Vector{Tuple{Int, Int}}, v::Int)::Vecto
     return reverse!(arcs)
 end
 
+"""
+arc indices (in order) of the path starting at `v`, following `succ` (`succ[v]` is the arc
+leaving `v`, as `pred` of a backward search: [`shortest_paths!`](@ref) on incoming arcs)
+"""
+function path_arcs_from(succ::Vector{Int}, A::Vector{Tuple{Int, Int}}, v::Int)::Vector{Int}
+    arcs = Int[]
+    while succ[v] != 0
+        n = succ[v]
+        push!(arcs, n)
+        v = A[n][2]
+        length(arcs) > length(succ) && error("cycle while rebuilding path")
+    end
+    return arcs
+end
+
 """a column of commodity k: visited vertices, used arcs and cost"""
 struct PathColumn
     vertices::Vector{Int}
@@ -149,22 +167,37 @@ function PathColumn(arcs::Vector{Int}, A::Vector{Tuple{Int, Int}}, c::Matrix{Flo
     return PathColumn(vertices, used_arcs, cost)
 end
 
+"""
+the column of commodity `k` given by a pricing search tree `pred`: the path ending at `v` for a
+forward search from the sources, or starting at `v` for a `backward` search from the sinks
+"""
+function priced_column(pred::Vector{Int}, A::Vector{Tuple{Int, Int}}, c::Matrix{Float64}, k::Int, v::Int, backward::Bool)::PathColumn
+    if backward
+        return PathColumn(path_arcs_from(pred, A, v), A, c, k, v)
+    end
+    arcs = path_arcs(pred, A, v)
+    return PathColumn(arcs, A, c, k, isempty(arcs) ? v : A[arcs[1]][1])
+end
+
 ############################################################################ rmlp helpers
 
 """
 adds the lambda to the rmlp and ref array.
 
 `source_pos[k]` / `sink_pos[k]` map a vertex to its position in `sources[k]` / `sinks[k]`.
+The variable gets a name (`λk_i`) only if `named`, since naming every column costs time.
 """
 function add_lambda_to_rmlp(
     rmlp::GenericModel{Float64}, k::Int, col::PathColumn,
     sources::Vector{Vector{ConstraintRef}}, sinks::Vector{Vector{ConstraintRef}},
     source_pos::Vector{Dict{Int, Int}}, sink_pos::Vector{Dict{Int, Int}},
-    lambdas_ref::Vector{Vector{VariableRef}}, capacity_con, name_counter::Vector{Int},
+    lambdas_ref::Vector{Vector{VariableRef}}, capacity_con, name_counter::Vector{Int};
+    named::Bool=false,
 )::VariableRef
 
     name_counter[k] += 1
-    new_lambda_ref::VariableRef = @variable(rmlp, base_name="λ$(k)_$(name_counter[k])", lower_bound=0.0)
+    base_name::String = named ? "λ$(k)_$(name_counter[k])" : ""
+    new_lambda_ref::VariableRef = @variable(rmlp, base_name=base_name, lower_bound=0.0)
 
     # set coefficient in capacity constraints
     for a in col.used_arcs
@@ -288,7 +321,8 @@ end
 
 """
     mnfp_cga(instance::MnfpData; quiet=false, verbose=false, max_time=1200, it_print_interval=1,
-             max_unused_iterations=10, M=$(ART_PENALTY), optimizer=HiGHS.Optimizer)
+             max_unused_iterations=10, multiple_columns=true, M=$(ART_PENALTY),
+             optimizer=HiGHS.Optimizer)
 
 Solve the linear relaxation of the MNFP with a column generation algorithm: path variables in
 the restricted master, shortest path pricing per commodity (in parallel over threads).
@@ -298,9 +332,16 @@ the restricted master, shortest path pricing per commodity (in parallel over thr
 - `max_time`: time limit in seconds; `it_print_interval`: print progress every so many iterations.
 - `max_unused_iterations`: delete columns unused for more than this many consecutive iterations
   (`<= 0` keeps every column).
+- `multiple_columns`: each pricing round adds, per commodity, the best path to every sink (or
+  from every source, when there are more sources than sinks) with negative reduced cost, which
+  takes fewer iterations; `false` adds only the best path of each commodity. Use `false` with
+  optimizers that re-solve with the dual simplex, which handles many new columns poorly.
 - `M`: cost of the artificial variables that make the restricted master always feasible.
 - `optimizer`: an optimizer constructor, e.g. `HiGHS.Optimizer` or
-  `optimizer_with_attributes(HiGHS.Optimizer, "presolve" => "off")`.
+  `optimizer_with_attributes(HiGHS.Optimizer, "presolve" => "off")`. With the default
+  (`HiGHS.Optimizer`) the restricted master is solved with HiGHS's primal simplex
+  (`"simplex_strategy" => 4`), which re-solves fastest after columns are added; other
+  optimizers keep their own settings, so add that attribute when passing HiGHS with attributes.
 
 # Returns
 A named tuple with, among others:
@@ -309,9 +350,13 @@ A named tuple with, among others:
 - `globally_optimal`: no column with negative reduced cost is left; `art_vars_in_sol`: artificial
   variables are used (the instance is infeasible, if `globally_optimal`); `hit_time_limit`;
   `opt_failed = art_vars_in_sol || !globally_optimal`.
-- `pi_bar`, `v_bar`, `n_bar`: duals of the capacity, sink and source constraints.
+- `pi_bar`, `v_bar`, `n_bar`: duals of the capacity, sink and source constraints (`v_bar[k]` and
+  `n_bar[k]` follow `T[k]` and `S[k]`).
 - `elapsed_time`, `heur_time`, `rmlp_time`, `subp_time`: timings in seconds.
 - `rmlp`, `lambdas_ref`, `capacity_con`, `sources_con`, `sinks_con`: the JuMP model and references.
+  A commodity with a single source has no source rows (its `sources_con[k]` is empty and its
+  `n_bar[k]` is zero), since they are implied by its sink rows; likewise, a commodity with a single
+  sink and several sources has no sink rows.
 - `cols_gen`: columns generated; `available_cols`: columns still in the rmlp.
 """
 function mnfp_cga(
@@ -321,6 +366,7 @@ function mnfp_cga(
     max_time::Real=1200,
     it_print_interval::Int=1,
     max_unused_iterations::Int=10,
+    multiple_columns::Bool=true,
     M::Float64=ART_PENALTY,
     optimizer=nothing)::@NamedTuple{
         rmlp::Model,
@@ -363,9 +409,11 @@ function mnfp_cga(
     S::Vector{Array{Int}} = instance.S
     T::Vector{Array{Int}} = instance.T
 
-    # adjacency of the base graph
+    # adjacency of the base graph, and of the reversed graph (for backward searches from sinks)
     out_arcs::Vector{Vector{Int}} = build_out_arcs(A, vertex_amount)
     heads::Vector{Int} = Int[a[2] for a in A]
+    in_arcs::Vector{Vector{Int}} = build_out_arcs(Tuple{Int, Int}[(j, i) for (i, j) in A], vertex_amount)
+    tails::Vector{Int} = Int[a[1] for a in A]
 
     # columns of each commodity (same order as lambdas_ref)
     lambdas_cols::Vector{Vector{PathColumn}} = Vector{PathColumn}[PathColumn[] for k in K]
@@ -414,11 +462,20 @@ function mnfp_cga(
 
     ################################################### master
 
+    default_highs::Bool = isnothing(optimizer) || optimizer === HiGHS.Optimizer
     if isnothing(optimizer)
         optimizer = HiGHS.Optimizer
     end
-    rmlp::Model = Model(optimizer)
+    # direct mode: no cached copy of the master in JuMP, so adding and deleting columns goes
+    # straight to the solver (a cache is only added for solvers that cannot be modified in place)
+    rmlp::Model = direct_model(MOI.instantiate(optimizer; with_bridge_type=Float64))
     set_silent(rmlp)
+    if default_highs
+        # new columns keep the last basis primal feasible, so the primal simplex continues from
+        # it; HiGHS's default dual simplex needs many more iterations and can stop with a solve
+        # error on the large artificial costs (M)
+        set_attribute(rmlp, "simplex_strategy", HIGHS_PRIMAL_SIMPLEX)
+    end
 
     capacity_con::CapacityConstraintRef = @constraint(rmlp, capacity[a in A], 0.0 <= 0.0)
     for (n,a) in enumerate(A)
@@ -429,34 +486,44 @@ function mnfp_cga(
     sources::Vector{Vector{ConstraintRef}} = Vector{ConstraintRef}[ConstraintRef[] for k in K]
     sinks::Vector{Vector{ConstraintRef}} = Vector{ConstraintRef}[ConstraintRef[] for k in K]
 
-    # vertex -> position in sources[k] / sinks[k]
-    source_pos::Vector{Dict{Int, Int}} = [Dict(v => n for (n, v) in enumerate(S[k])) for k in K]
-    sink_pos::Vector{Dict{Int, Int}} = [Dict(v => n for (n, v) in enumerate(T[k])) for k in K]
+    # With a single source, every path of the commodity starts there, so its source row is the
+    # sum of the sink rows: leave it out (likewise the sink row of a single sink). With one source
+    # and one sink, the sink row is kept. Fewer rows make each master solve cheaper.
+    keep_sources::Vector{Bool} = Bool[length(S[k]) != 1 for k in K]
+    keep_sinks::Vector{Bool} = Bool[length(T[k]) != 1 || !keep_sources[k] for k in K]
+
+    # vertex -> position in sources[k] / sinks[k] (empty when those rows are left out)
+    source_pos::Vector{Dict{Int, Int}} = [keep_sources[k] ? Dict(v => n for (n, v) in enumerate(S[k])) : Dict{Int, Int}() for k in K]
+    sink_pos::Vector{Dict{Int, Int}} = [keep_sinks[k] ? Dict(v => n for (n, v) in enumerate(T[k])) : Dict{Int, Int}() for k in K]
 
     for k in K
 
         # source constraints and artificial vars
-        for v in S[k]
-            new_cons::ConstraintRef = @constraint(rmlp, 0 == 0, base_name="source_k$(k)_v$(v)")
-            new_var::VariableRef = @variable(rmlp, base_name="art_k$(k)_v$(v)", lower_bound=0.0)
+        if keep_sources[k]
+            for v in S[k]
+                new_cons::ConstraintRef = @constraint(rmlp, 0 == 0, base_name="source_k$(k)_v$(v)")
+                new_var::VariableRef = @variable(rmlp, base_name="art_k$(k)_v$(v)", lower_bound=0.0)
 
-            set_normalized_coefficient(new_cons, new_var, 1)
-            set_normalized_rhs(new_cons, abs(d[k, v]))
+                set_normalized_coefficient(new_cons, new_var, 1)
+                set_normalized_rhs(new_cons, abs(d[k, v]))
 
-            push!(sources[k], new_cons)
-            push!(artificial_vars[k], new_var)
+                push!(sources[k], new_cons)
+                push!(artificial_vars[k], new_var)
+            end
         end
 
         # sink constraints and artificial vars
-        for v in T[k]
-            new_cons::ConstraintRef = @constraint(rmlp, 0 == 0, base_name="sink_k$(k)_v$(v)")
-            new_var::VariableRef = @variable(rmlp, base_name="art_k$(k)_v$(v)", lower_bound=0.0)
+        if keep_sinks[k]
+            for v in T[k]
+                new_cons::ConstraintRef = @constraint(rmlp, 0 == 0, base_name="sink_k$(k)_v$(v)")
+                new_var::VariableRef = @variable(rmlp, base_name="art_k$(k)_v$(v)", lower_bound=0.0)
 
-            set_normalized_coefficient(new_cons, new_var, 1)
-            set_normalized_rhs(new_cons, d[k, v])
+                set_normalized_coefficient(new_cons, new_var, 1)
+                set_normalized_rhs(new_cons, d[k, v])
 
-            push!(sinks[k], new_cons)
-            push!(artificial_vars[k], new_var)
+                push!(sinks[k], new_cons)
+                push!(artificial_vars[k], new_var)
+            end
         end
     end
 
@@ -473,7 +540,7 @@ function mnfp_cga(
     for k in K
         for col in lambdas_cols[k]
             !quiet && verbose && println("adding initial lambda to rmlp for commodity $(k) with cost $(col.cost) and vertices $(col.vertices)")
-            add_lambda_to_rmlp(rmlp, k, col, sources, sinks, source_pos, sink_pos, lambdas_ref, capacity_con, name_counter)
+            add_lambda_to_rmlp(rmlp, k, col, sources, sinks, source_pos, sink_pos, lambdas_ref, capacity_con, name_counter, named=verbose)
             push!(last_used_col[k], 0)
             cols_gen += 1
         end
@@ -501,11 +568,13 @@ function mnfp_cga(
     l_val::Vector{Vector{Float64}} = Vector{Float64}[Float64[] for k in K]
 
     pi_bar::Vector{Float64} = Float64[0.0 for _ in A]
-    v_bar::Vector{Vector{Float64}} = Vector{Float64}[Float64[0.0 for _ in sinks[k]] for k in K]
-    n_bar::Vector{Vector{Float64}} = Vector{Float64}[Float64[0.0 for _ in sources[k]] for k in K]
+    # duals by position in T[k] / S[k]; 0 for rows left out
+    v_bar::Vector{Vector{Float64}} = Vector{Float64}[zeros(length(T[k])) for k in K]
+    n_bar::Vector{Vector{Float64}} = Vector{Float64}[zeros(length(S[k])) for k in K]
     art_vals::Vector{Vector{Float64}} = Vector{Float64}[Float64[0.0 for _ in k] for k in artificial_vars]
 
-    new_cols::Vector{Union{PathColumn, Nothing}} = Union{PathColumn, Nothing}[nothing for k in K]
+    # columns of each commodity found by the last pricing round
+    new_cols::Vector{Vector{PathColumn}} = Vector{PathColumn}[PathColumn[] for k in K]
 
     elapsed_time_start::Float64 = time()
 
@@ -535,8 +604,8 @@ function mnfp_cga(
         art_vals = Vector{Float64}[value.(k) for k in artificial_vars]
 
         pi_bar = dual.(capacity_con).data
-        v_bar = Vector{Float64}[dual.(sinks[k]) for k in K]
-        n_bar = Vector{Float64}[dual.(sources[k]) for k in K]
+        v_bar = Vector{Float64}[keep_sinks[k] ? dual.(sinks[k]) : zeros(length(T[k])) for k in K]
+        n_bar = Vector{Float64}[keep_sources[k] ? dual.(sources[k]) : zeros(length(S[k])) for k in K]
 
         # time limit is checked after extracting the data, so solution and rmlp_obj come from the same rmlp solve
         elapsed_time = time() - elapsed_time_start
@@ -585,35 +654,45 @@ function mnfp_cga(
 
             dist = Vector{Float64}(undef, vertex_amount)
             pred = Vector{Int}(undef, vertex_amount)
+            cols = PathColumn[]
 
-            # leaving a source costs -n_bar, reaching a sink costs -v_bar
-            shortest_paths!(dist, pred, out_arcs, heads, w, Vector{Int}(S[k]), -n_bar[k])
+            # leaving a source costs -n_bar, reaching a sink costs -v_bar. The forward search gives
+            # the best path to every sink; with more sources than sinks (and multiple columns), the
+            # backward search from the sinks gives the best path from every source instead
+            backward::Bool = multiple_columns && length(S[k]) > length(T[k])
+            if backward
+                shortest_paths!(dist, pred, in_arcs, tails, w, Vector{Int}(T[k]), -v_bar[k])
+                ends, end_labels = S[k], n_bar[k]
+            else
+                shortest_paths!(dist, pred, out_arcs, heads, w, Vector{Int}(S[k]), -n_bar[k])
+                ends, end_labels = T[k], v_bar[k]
+            end
 
             best_red_cost::Float64 = Inf
-            best_sink::Int = 0
-            for (pos, v) in enumerate(T[k])
-                red_cost = dist[v] - v_bar[k][pos]
+            best_end::Int = 0
+            for (pos, v) in enumerate(ends)
+                red_cost = dist[v] - end_labels[pos]
+                if multiple_columns && red_cost < -1e-4
+                    push!(cols, priced_column(pred, A, c, k, v, backward))
+                    !quiet && verbose && println("new lambda$(k): ", cols[end].vertices, " reduced cost: $(red_cost)")
+                end
                 if red_cost < best_red_cost
                     best_red_cost = red_cost
-                    best_sink = v
+                    best_end = v
                 end
             end
-
-            if best_red_cost < -1e-4
-                arcs = path_arcs(pred, A, best_sink)
-                first_vertex = isempty(arcs) ? best_sink : A[arcs[1]][1]
-                new_cols[k] = PathColumn(arcs, A, c, k, first_vertex)
-                !quiet && verbose && println("new lambda$(k): ", new_cols[k].vertices, " reduced cost: $(best_red_cost)")
-            else
-                new_cols[k] = nothing
-                !quiet && verbose && println("g $(k) did not generate a new column")
+            if !multiple_columns && best_red_cost < -1e-4
+                push!(cols, priced_column(pred, A, c, k, best_end, backward))
+                !quiet && verbose && println("new lambda$(k): ", cols[end].vertices, " reduced cost: $(best_red_cost)")
             end
+            isempty(cols) && !quiet && verbose && println("g $(k) did not generate a new column")
+            new_cols[k] = cols
         end
 
         subp_time += time() - subp_time_aux
 
         # if no subproblem found a negative reduced cost column, the rmlp is optimal for the master problem
-        if all(isnothing, new_cols)
+        if all(isempty, new_cols)
             !quiet && println("done")
             elapsed_time = time() - elapsed_time_start
             globally_optimal = true
@@ -624,12 +703,12 @@ function mnfp_cga(
         clean_unused_lambdas!(rmlp, last_used_col, l_val, lambdas_ref, lambdas_cols, max_unused_iterations)
 
         for k in K
-            col = new_cols[k]
-            isnothing(col) && continue
-            add_lambda_to_rmlp(rmlp, k, col, sources, sinks, source_pos, sink_pos, lambdas_ref, capacity_con, name_counter)
-            push!(lambdas_cols[k], col)
-            push!(last_used_col[k], 0)
-            cols_gen += 1
+            for col in new_cols[k]
+                add_lambda_to_rmlp(rmlp, k, col, sources, sinks, source_pos, sink_pos, lambdas_ref, capacity_con, name_counter, named=verbose)
+                push!(lambdas_cols[k], col)
+                push!(last_used_col[k], 0)
+                cols_gen += 1
+            end
         end
     end
 

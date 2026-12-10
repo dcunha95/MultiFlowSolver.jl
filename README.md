@@ -23,8 +23,8 @@ Create a `MnfpData` representing an existing instance, where `A`, `u` and `c` ar
 ```julia
 using MultiFlowSolver
 
-vertex_amount::Int64 = 4
-A::Vector{Tuple{Int64, Int64}} = [(1,2), (1,3), (2,3), (2,4), (3,4)]
+vertex_amount::Int = 4
+A::Vector{Tuple{Int, Int}} = [(1,2), (1,3), (2,3), (2,4), (3,4)]
 u::Matrix{Float64} = [10 5 15 6 7]
 c::Matrix{Float64} = [
     3 2 2 4 1;

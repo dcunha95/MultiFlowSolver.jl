@@ -15,15 +15,15 @@ const CapacityConstraintRef = JuMP.Containers.DenseAxisArray
 ############################################################################ shortest paths
 
 """outgoing arc indices of each vertex (arcs indexed as in `A`)"""
-function build_out_arcs(A::Vector{Tuple{Int64, Int64}}, vertex_amount::Int64)::Vector{Vector{Int64}}
-    out_arcs = Vector{Int64}[Int64[] for _ in 1:vertex_amount]
+function build_out_arcs(A::Vector{Tuple{Int, Int}}, vertex_amount::Int)::Vector{Vector{Int}}
+    out_arcs = Vector{Int}[Int[] for _ in 1:vertex_amount]
     for (n, (i, _)) in enumerate(A)
         push!(out_arcs[i], n)
     end
     return out_arcs
 end
 
-function heap_push!(heap::Vector{Tuple{Float64, Int64}}, x::Tuple{Float64, Int64})
+function heap_push!(heap::Vector{Tuple{Float64, Int}}, x::Tuple{Float64, Int})
     push!(heap, x)
     i = length(heap)
     while i > 1
@@ -35,7 +35,7 @@ function heap_push!(heap::Vector{Tuple{Float64, Int64}}, x::Tuple{Float64, Int64
     return heap
 end
 
-function heap_pop!(heap::Vector{Tuple{Float64, Int64}})::Tuple{Float64, Int64}
+function heap_pop!(heap::Vector{Tuple{Float64, Int}})::Tuple{Float64, Int}
     top = heap[1]
     last = pop!(heap)
     n = length(heap)
@@ -63,9 +63,9 @@ Multi-source shortest paths: vertex `init_vertices[i]` starts with label `init_l
 a label-correcting method (errors on negative cycles).
 """
 function shortest_paths!(
-    dist::Vector{Float64}, pred::Vector{Int64},
-    out_arcs::Vector{Vector{Int64}}, heads::Vector{Int64}, w::Vector{Float64},
-    init_vertices::Vector{Int64}, init_labels::Vector{Float64},
+    dist::Vector{Float64}, pred::Vector{Int},
+    out_arcs::Vector{Vector{Int}}, heads::Vector{Int}, w::Vector{Float64},
+    init_vertices::Vector{Int}, init_labels::Vector{Float64},
 )
     fill!(dist, Inf)
     fill!(pred, 0)
@@ -75,7 +75,7 @@ function shortest_paths!(
 
     if all(>=(0.0), w)
         # Dijkstra: the initial labels act as arcs from a super source, so they may be negative
-        heap = Tuple{Float64, Int64}[]
+        heap = Tuple{Float64, Int}[]
         for v in init_vertices
             heap_push!(heap, (dist[v], v))
         end
@@ -96,7 +96,7 @@ function shortest_paths!(
         # label correcting (queue based Bellman-Ford)
         vertex_amount = length(dist)
         in_queue = falses(vertex_amount)
-        relaxed = zeros(Int64, vertex_amount)
+        relaxed = zeros(Int, vertex_amount)
         queue = unique(init_vertices)
         in_queue[queue] .= true
         head = 1
@@ -124,8 +124,8 @@ function shortest_paths!(
 end
 
 """arc indices (in order) of the path ending at `v`, following `pred`"""
-function path_arcs(pred::Vector{Int64}, A::Vector{Tuple{Int64, Int64}}, v::Int64)::Vector{Int64}
-    arcs = Int64[]
+function path_arcs(pred::Vector{Int}, A::Vector{Tuple{Int, Int}}, v::Int)::Vector{Int}
+    arcs = Int[]
     while pred[v] != 0
         n = pred[v]
         push!(arcs, n)
@@ -137,14 +137,14 @@ end
 
 """a column of commodity k: visited vertices, used arcs and cost"""
 struct PathColumn
-    vertices::Vector{Int64}
-    used_arcs::Vector{Tuple{Int64, Int64}}
+    vertices::Vector{Int}
+    used_arcs::Vector{Tuple{Int, Int}}
     cost::Float64
 end
 
-function PathColumn(arcs::Vector{Int64}, A::Vector{Tuple{Int64, Int64}}, c::Matrix{Float64}, k::Int64, first_vertex::Int64)::PathColumn
-    used_arcs = Tuple{Int64, Int64}[A[n] for n in arcs]
-    vertices = Int64[first_vertex; Int64[a[2] for a in used_arcs]]
+function PathColumn(arcs::Vector{Int}, A::Vector{Tuple{Int, Int}}, c::Matrix{Float64}, k::Int, first_vertex::Int)::PathColumn
+    used_arcs = Tuple{Int, Int}[A[n] for n in arcs]
+    vertices = Int[first_vertex; Int[a[2] for a in used_arcs]]
     cost = isempty(arcs) ? 0.0 : sum(c[k, n] for n in arcs)
     return PathColumn(vertices, used_arcs, cost)
 end
@@ -157,10 +157,10 @@ adds the lambda to the rmlp and ref array.
 `source_pos[k]` / `sink_pos[k]` map a vertex to its position in `sources[k]` / `sinks[k]`.
 """
 function add_lambda_to_rmlp(
-    rmlp::GenericModel{Float64}, k::Int64, col::PathColumn,
+    rmlp::GenericModel{Float64}, k::Int, col::PathColumn,
     sources::Vector{Vector{ConstraintRef}}, sinks::Vector{Vector{ConstraintRef}},
-    source_pos::Vector{Dict{Int64, Int64}}, sink_pos::Vector{Dict{Int64, Int64}},
-    lambdas_ref::Vector{Vector{VariableRef}}, capacity_con, name_counter::Vector{Int64},
+    source_pos::Vector{Dict{Int, Int}}, sink_pos::Vector{Dict{Int, Int}},
+    lambdas_ref::Vector{Vector{VariableRef}}, capacity_con, name_counter::Vector{Int},
 )::VariableRef
 
     name_counter[k] += 1
@@ -192,10 +192,10 @@ updates how many iterations each lambda has been unused (value < 1e-4) and delet
 rmlp the ones unused for more than `max_counter` iterations. Returns how many were deleted.
 """
 function clean_unused_lambdas!(
-    rmlp::GenericModel{Float64}, last_used_col::Vector{Vector{Int64}}, l_val::Vector{Vector{Float64}},
-    lambdas_ref::Vector{Vector{VariableRef}}, lambdas_cols::Vector{Vector{PathColumn}}, max_counter::Int64,
-)::Int64
-    deleted::Int64 = 0
+    rmlp::GenericModel{Float64}, last_used_col::Vector{Vector{Int}}, l_val::Vector{Vector{Float64}},
+    lambdas_ref::Vector{Vector{VariableRef}}, lambdas_cols::Vector{Vector{PathColumn}}, max_counter::Int,
+)::Int
+    deleted::Int = 0
     for k in eachindex(lambdas_ref)
         unused = l_val[k] .< 1e-4
         last_used_col[k] .= ifelse.(unused, last_used_col[k] .+ 1, 0)
@@ -240,7 +240,7 @@ function mnfp_lp(instance::MnfpData; optimizer=nothing, verbose::Bool=false)
     d = instance.d
     c = instance.c
 
-    in_arcs = Vector{Int64}[Int64[] for _ in 1:instance.vertex_amount]
+    in_arcs = Vector{Int}[Int[] for _ in 1:instance.vertex_amount]
     out_arcs = build_out_arcs(A, instance.vertex_amount)
     for (n, (_, j)) in enumerate(A)
         push!(in_arcs[j], n)
@@ -262,7 +262,7 @@ function mnfp_lp(instance::MnfpData; optimizer=nothing, verbose::Bool=false)
     status = termination_status(lp)
     optimal = status in (MOI.OPTIMAL, MOI.ALMOST_OPTIMAL)
 
-    solution = Dict{Tuple{Int64, Int64}, Float64}[Dict{Tuple{Int64, Int64}, Float64}() for _ in K]
+    solution = Dict{Tuple{Int, Int}, Float64}[Dict{Tuple{Int, Int}, Float64}() for _ in K]
     obj = NaN
     if optimal
         obj = objective_value(lp)
@@ -319,12 +319,12 @@ function mnfp_cga(
     quiet::Bool=false,
     verbose::Bool=false,
     max_time::Real=1200,
-    it_print_interval::Int64=1,
-    max_unused_iterations::Int64=10,
+    it_print_interval::Int=1,
+    max_unused_iterations::Int=10,
     M::Float64=ART_PENALTY,
     optimizer=nothing)::@NamedTuple{
         rmlp::Model,
-        solution::Vector{Dict{Tuple{Int64,Int64}, Float64}},
+        solution::Vector{Dict{Tuple{Int,Int}, Float64}},
         rmlp_obj::Float64,
 
         opt_failed::Bool,
@@ -346,26 +346,26 @@ function mnfp_cga(
         sources_con::Vector{Vector{ConstraintRef}},
         sinks_con::Vector{Vector{ConstraintRef}},
 
-        cols_gen::Int64,
-        available_cols::Int64
+        cols_gen::Int,
+        available_cols::Int
     }
 
-    max_iter::Int64 = 1e9
+    max_iter::Int = 1e9
 
     ################################################ read instance
 
-    K::UnitRange{Int64} = instance.K
-    vertex_amount::Int64 = instance.vertex_amount
-    A::Vector{Tuple{Int64, Int64}} = instance.A
+    K::UnitRange{Int} = instance.K
+    vertex_amount::Int = instance.vertex_amount
+    A::Vector{Tuple{Int, Int}} = instance.A
     u::Matrix{Float64} = instance.u
     c::Matrix{Float64} = instance.c
     d::Matrix{Float64} = instance.d
-    S::Vector{Array{Int64}} = instance.S
-    T::Vector{Array{Int64}} = instance.T
+    S::Vector{Array{Int}} = instance.S
+    T::Vector{Array{Int}} = instance.T
 
     # adjacency of the base graph
-    out_arcs::Vector{Vector{Int64}} = build_out_arcs(A, vertex_amount)
-    heads::Vector{Int64} = Int64[a[2] for a in A]
+    out_arcs::Vector{Vector{Int}} = build_out_arcs(A, vertex_amount)
+    heads::Vector{Int} = Int[a[2] for a in A]
 
     # columns of each commodity (same order as lambdas_ref)
     lambdas_cols::Vector{Vector{PathColumn}} = Vector{PathColumn}[PathColumn[] for k in K]
@@ -374,20 +374,21 @@ function mnfp_cga(
 
     ################################################### initial columns: shortest paths from every source to every sink
 
-    biased_K::Vector{Int64} = sort(K, by = x -> (length(S[x])^4)*length(T[x]))
+    # Float64 key: the Int product overflows on 32-bit Julia for commodities with many sources
+    biased_K::Vector{Int} = sort(K, by = x -> float(length(S[x]))^4 * length(T[x]))
 
     # at most max_initial-1 initial columns, taken in biased_K order
-    max_initial::Int64 = sum([length(S[k])+length(T[k]) for k in K])
+    max_initial::Int = sum([length(S[k])+length(T[k]) for k in K])
 
     # paths are computed in parallel, then selected sequentially (deterministic for any thread amount)
     candidate_cols::Vector{Vector{PathColumn}} = Vector{PathColumn}[PathColumn[] for k in K]
     Threads.@threads for k in K
         dist = Vector{Float64}(undef, vertex_amount)
-        pred = Vector{Int64}(undef, vertex_amount)
+        pred = Vector{Int}(undef, vertex_amount)
         w = c[k, :]
         for x in S[k]
             length(candidate_cols[k]) >= max_initial && break
-            shortest_paths!(dist, pred, out_arcs, heads, w, Int64[x], Float64[0.0])
+            shortest_paths!(dist, pred, out_arcs, heads, w, Int[x], Float64[0.0])
             for v in T[k]
                 if isinf(dist[v])
                     !quiet && println("warning: no path between $(x) and $(v) for commodity $(k)")
@@ -400,7 +401,7 @@ function mnfp_cga(
         end
     end
 
-    current_initial::Int64 = 1
+    current_initial::Int = 1
     for k in biased_K
         for col in candidate_cols[k]
             current_initial >= max_initial && break
@@ -429,8 +430,8 @@ function mnfp_cga(
     sinks::Vector{Vector{ConstraintRef}} = Vector{ConstraintRef}[ConstraintRef[] for k in K]
 
     # vertex -> position in sources[k] / sinks[k]
-    source_pos::Vector{Dict{Int64, Int64}} = [Dict(v => n for (n, v) in enumerate(S[k])) for k in K]
-    sink_pos::Vector{Dict{Int64, Int64}} = [Dict(v => n for (n, v) in enumerate(T[k])) for k in K]
+    source_pos::Vector{Dict{Int, Int}} = [Dict(v => n for (n, v) in enumerate(S[k])) for k in K]
+    sink_pos::Vector{Dict{Int, Int}} = [Dict(v => n for (n, v) in enumerate(T[k])) for k in K]
 
     for k in K
 
@@ -462,13 +463,13 @@ function mnfp_cga(
     @objective(rmlp, Min, sum([sum(M*artificial_vars[k]) for k in K]))
 
     lambdas_ref::Vector{Vector{VariableRef}} = Vector{VariableRef}[VariableRef[] for k in K]
-    name_counter::Vector{Int64} = zeros(Int64, length(K))
+    name_counter::Vector{Int} = zeros(Int, length(K))
 
     # tracker of how many iterations since a lambda was used
-    last_used_col::Vector{Vector{Int64}} = Vector{Int64}[Int64[] for k in K]
+    last_used_col::Vector{Vector{Int}} = Vector{Int}[Int[] for k in K]
 
     # add initial paths
-    cols_gen::Int64 = 0
+    cols_gen::Int = 0
     for k in K
         for col in lambdas_cols[k]
             !quiet && verbose && println("adding initial lambda to rmlp for commodity $(k) with cost $(col.cost) and vertices $(col.vertices)")
@@ -484,9 +485,9 @@ function mnfp_cga(
     !quiet && println("starting CGA")
 
     rmlp_obj::Float64 = Inf
-    solution::Vector{Dict{Tuple{Int64,Int64}, Float64}} = Vector{Dict{Tuple{Int64,Int64}, Float64}}[]
+    solution::Vector{Dict{Tuple{Int,Int}, Float64}} = Vector{Dict{Tuple{Int,Int}, Float64}}[]
 
-    mod_const::Int64 = verbose ? 1 : it_print_interval
+    mod_const::Int = verbose ? 1 : it_print_interval
 
     globally_optimal::Bool = false
     hit_time_limit::Bool = false
@@ -583,13 +584,13 @@ function mnfp_cga(
             end
 
             dist = Vector{Float64}(undef, vertex_amount)
-            pred = Vector{Int64}(undef, vertex_amount)
+            pred = Vector{Int}(undef, vertex_amount)
 
             # leaving a source costs -n_bar, reaching a sink costs -v_bar
-            shortest_paths!(dist, pred, out_arcs, heads, w, Vector{Int64}(S[k]), -n_bar[k])
+            shortest_paths!(dist, pred, out_arcs, heads, w, Vector{Int}(S[k]), -n_bar[k])
 
             best_red_cost::Float64 = Inf
-            best_sink::Int64 = 0
+            best_sink::Int = 0
             for (pos, v) in enumerate(T[k])
                 red_cost = dist[v] - v_bar[k][pos]
                 if red_cost < best_red_cost
@@ -636,7 +637,7 @@ function mnfp_cga(
 
     # get solution in x variables
     for k in K
-        x_sol::Dict{Tuple{Int64,Int64}, Float64} = Dict{Tuple{Int64,Int64}, Float64}()
+        x_sol::Dict{Tuple{Int,Int}, Float64} = Dict{Tuple{Int,Int}, Float64}()
 
         for (val, col) in zip(l_val[k], sol_cols[k])
             if val > .00001
@@ -691,7 +692,7 @@ end
 
 Total cost of a flow `solution` (one `Dict(arc => flow)` per commodity).
 """
-function get_solution_cost(instance::MnfpData, solution::Vector{Dict{Tuple{Int64,Int64}, Float64}})::Float64
+function get_solution_cost(instance::MnfpData, solution::Vector{Dict{Tuple{Int,Int}, Float64}})::Float64
     total_cost::Float64 = 0.0
     for k in instance.K
         for (a, val) in solution[k]

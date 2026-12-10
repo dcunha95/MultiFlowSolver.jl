@@ -8,11 +8,11 @@ using Colors
 using Serialization
 
 # coordinates (first, last) of a long grid edge along a row or column
-const LongCoord = Tuple{Int64, Int64}
+const LongCoord = Tuple{Int, Int}
 
 
 """checks dimensions and assumptions of the data given to `MnfpData`, throwing an `ArgumentError` if one fails"""
-function validate_mnfp_input(vertex_amount::Int64, A::Vector{Tuple{Int64, Int64}}, u::Matrix{Float64}, c::Matrix{Float64}, d::Matrix{Float64})
+function validate_mnfp_input(vertex_amount::Int, A::Vector{Tuple{Int, Int}}, u::Matrix{Float64}, c::Matrix{Float64}, d::Matrix{Float64})
     arc_amount = length(A)
     k_amount = size(d, 1)
 
@@ -46,8 +46,8 @@ end
 An instance of the Multicommodity Network Flow Problem.
 
 # Arguments
-- `vertex_amount::Int64`: vertices are `1:vertex_amount`.
-- `A::Vector{Tuple{Int64,Int64}}`: directed arcs `(i, j)`; no self loops or duplicates.
+- `vertex_amount::Int`: vertices are `1:vertex_amount`.
+- `A::Vector{Tuple{Int,Int}}`: directed arcs `(i, j)`; no self loops or duplicates.
 - `u::Matrix{Float64}`: `1 x |A|` arc capacities, shared by all commodities.
 - `c::Matrix{Float64}`: `K x |A|` nonnegative arc costs per commodity.
 - `d::Matrix{Float64}`: `K x vertex_amount` demands: negative for sources (supply),
@@ -60,56 +60,56 @@ Derived fields include `K` (commodities), `S[k]` / `T[k]` (sources / sinks of co
 and `s`, `t` (super source and sink indices used by the pricing graph).
 """
 struct MnfpData
-    K::UnitRange{Int64}
-    k_amount::Int64
-    V::UnitRange{Int64}
-    vertex_amount::Int64
-    s::Int64
-    t::Int64
-    V_st::Vector{Int64}
-    A::Vector{Tuple{Int64, Int64}}
-    arc_amount::Int64
+    K::UnitRange{Int}
+    k_amount::Int
+    V::UnitRange{Int}
+    vertex_amount::Int
+    s::Int
+    t::Int
+    V_st::Vector{Int}
+    A::Vector{Tuple{Int, Int}}
+    arc_amount::Int
     u::Matrix{Float64}
     c::Matrix{Float64}
-    arc_to_cost::Vector{Dict{Tuple{Int64, Int64}, Float64}}
+    arc_to_cost::Vector{Dict{Tuple{Int, Int}, Float64}}
     d::Matrix{Float64}
-    S::Vector{Array{Int64}}
-    T::Vector{Array{Int64}}
-    A_s::Vector{Vector{Tuple{Int64, Int64}}}
-    A_t::Vector{Vector{Tuple{Int64, Int64}}}
+    S::Vector{Array{Int}}
+    T::Vector{Array{Int}}
+    A_s::Vector{Vector{Tuple{Int, Int}}}
+    A_t::Vector{Vector{Tuple{Int, Int}}}
     base_graph::SimpleDiGraph
-    sub_graphs::Vector{SimpleDiGraph{Int64}}
-    locs_x::Union{Vector{Int64}, Nothing}
-    locs_y::Union{Vector{Int64}, Nothing}
+    sub_graphs::Vector{SimpleDiGraph{Int}}
+    locs_x::Union{Vector{Int}, Nothing}
+    locs_y::Union{Vector{Int}, Nothing}
     bhratio::Union{Float64, Nothing}
     guaranteed_planar::Union{Bool, Nothing}
-    cols::Union{Int64, Nothing}
-    rows::Union{Int64, Nothing}
+    cols::Union{Int, Nothing}
+    rows::Union{Int, Nothing}
 
-    function MnfpData(vertex_amount::Int64, A::Vector{Tuple{Int64, Int64}}, u::Matrix{Float64}, c::Matrix{Float64}, d::Matrix{Float64}; locs_x::Union{Vector{Int64}, Nothing}=nothing, locs_y::Union{Vector{Int64}, Nothing}=nothing, bhratio::Union{Float64, Nothing}=nothing, guaranteed_planar::Union{Bool, Nothing}=nothing, cols::Union{Int64, Nothing}=nothing, rows::Union{Int64, Nothing}=nothing)
+    function MnfpData(vertex_amount::Int, A::Vector{Tuple{Int, Int}}, u::Matrix{Float64}, c::Matrix{Float64}, d::Matrix{Float64}; locs_x::Union{Vector{Int}, Nothing}=nothing, locs_y::Union{Vector{Int}, Nothing}=nothing, bhratio::Union{Float64, Nothing}=nothing, guaranteed_planar::Union{Bool, Nothing}=nothing, cols::Union{Int, Nothing}=nothing, rows::Union{Int, Nothing}=nothing)
 
         validate_mnfp_input(vertex_amount, A, u, c, d)
 
-        V::UnitRange{Int64} = 1:vertex_amount
-        K::UnitRange{Int64} = 1:size(d, 1)
+        V::UnitRange{Int} = 1:vertex_amount
+        K::UnitRange{Int} = 1:size(d, 1)
 
-        k_amount::Int64 = length(K)
+        k_amount::Int = length(K)
 
-        s::Int64 = vertex_amount+1
-        t::Int64 = vertex_amount+2
-        V_st::Vector{Int64} = vcat(s, V, t)
+        s::Int = vertex_amount+1
+        t::Int = vertex_amount+2
+        V_st::Vector{Int} = vcat(s, V, t)
 
-        arc_amount::Int64 = length(A)
+        arc_amount::Int = length(A)
 
-        arc_to_cost::Vector{Dict{Tuple{Int64, Int64}, Float64}} = Dict{Tuple{Int64, Int64}, Float64}[Dict{Tuple{Int64, Int64}, Float64}() for k in K]
+        arc_to_cost::Vector{Dict{Tuple{Int, Int}, Float64}} = Dict{Tuple{Int, Int}, Float64}[Dict{Tuple{Int, Int}, Float64}() for k in K]
         for k in K
             for (n, a) in enumerate(A)
                 arc_to_cost[k][a] = c[k,n]
             end
         end
 
-        S::Vector{Array{Int64}} = Vector{Int64}[Int64[] for k in K]
-        T::Vector{Array{Int64}} = Vector{Int64}[Int64[] for k in K]
+        S::Vector{Array{Int}} = Vector{Int}[Int[] for k in K]
+        T::Vector{Array{Int}} = Vector{Int}[Int[] for k in K]
 
         # # demanda < 0: source
         # S = [["A", "B"], ["A"]]
@@ -126,8 +126,8 @@ struct MnfpData
         end
 
         # G_k = {V_st, vcat(A, A_st[k])}
-        A_s::Vector{Vector{Tuple{Int64, Int64}}} = [[] for k in K]
-        A_t::Vector{Vector{Tuple{Int64, Int64}}} = [[] for k in K]
+        A_s::Vector{Vector{Tuple{Int, Int}}} = [[] for k in K]
+        A_t::Vector{Vector{Tuple{Int, Int}}} = [[] for k in K]
         for k in K
             for v in S[k]
                 push!(A_s[k], (s,v))
@@ -145,7 +145,7 @@ struct MnfpData
         end
 
         # make subgraphs with source and sink
-        sub_graphs::Vector{SimpleDiGraph{Int64}} = SimpleDiGraph{Int64}[]
+        sub_graphs::Vector{SimpleDiGraph{Int}} = SimpleDiGraph{Int}[]
         for k in K
             
             # copy base graph and add sources and sinks
@@ -171,7 +171,7 @@ end
 
 Print a summary of the MNFP instance, showing at most `max_n_print` items per section.
 """
-function print_mnfp_instance(mnfp::MnfpData; max_n_print::Int64=5)
+function print_mnfp_instance(mnfp::MnfpData; max_n_print::Int=5)
 
     
     println("Planar MNFP Instance:")
@@ -207,7 +207,7 @@ end
 """formats a number for labels: integer when whole, otherwise rounded to 2 decimals"""
 fmt_label_number(x::Real)::String = isinteger(x) ? string(Int64(x)) : string(round(x, digits=2))
 
-function get_edge_labels(u, A; us::Union{Nothing, Matrix}=nothing, c::Union{Nothing, Matrix}=nothing, specific_k::Union{Int64, Nothing}=nothing, show_cost::Bool=false)
+function get_edge_labels(u, A; us::Union{Nothing, Matrix}=nothing, c::Union{Nothing, Matrix}=nothing, specific_k::Union{Int, Nothing}=nothing, show_cost::Bool=false)
 
     cap::Vector{String} = fmt_label_number.(u[1, :])
 
@@ -277,7 +277,7 @@ function get_edge_labels(u, A; us::Union{Nothing, Matrix}=nothing, c::Union{Noth
     return edge_label_dict
 end
 
-function get_used_capacity(mnfp::MnfpData, solution; specific_k::Union{Int64, Nothing}=nothing)
+function get_used_capacity(mnfp::MnfpData, solution; specific_k::Union{Int, Nothing}=nothing)
 
     us=zeros(1, length(mnfp.A))
 
@@ -319,7 +319,7 @@ their capacity. If a `solution` (as returned by [`mnfp_cga`](@ref)) is given, ar
 function print_mnfp_graph(
     mnfp::MnfpData; 
     file_path::Union{String, Nothing}="mnfp.png", 
-    solution::Union{Vector{Dict{Tuple{Int64, Int64}, Float64}}, Nothing}=nothing,
+    solution::Union{Vector{Dict{Tuple{Int, Int}, Float64}}, Nothing}=nothing,
     multi::Bool=false,
     multi_folder::String="mnfp_multi",
     specific_k::Union{Nothing, Int}=nothing,
@@ -394,9 +394,9 @@ function print_mnfp_graph(
     end
 
     if specific_k != nothing
-        total_flow = round.(Int64, [sum(mnfp.d[specific_k, i]) for i in 1:mnfp.vertex_amount])
+        total_flow = round.(Int, [sum(mnfp.d[specific_k, i]) for i in 1:mnfp.vertex_amount])
     else    
-        total_flow = round.(Int64, [sum(mnfp.d[:, i]) for i in 1:mnfp.vertex_amount])
+        total_flow = round.(Int, [sum(mnfp.d[:, i]) for i in 1:mnfp.vertex_amount])
     end
     
     nodelabel = []
@@ -488,8 +488,8 @@ end
 
 """returns how many times each long edge crosses another long edge"""
 function get_cross_count(hlong_edges_grid, vlong_edges_grid)
-    hcross_count = Dict{Tuple{Int64, LongCoord}, Int64}()
-    vcross_count = Dict{Tuple{Int64, LongCoord}, Int64}()
+    hcross_count = Dict{Tuple{Int, LongCoord}, Int}()
+    vcross_count = Dict{Tuple{Int, LongCoord}, Int}()
     
     #initialize the dicts with zero
     for (i, edge_list) in enumerate(hlong_edges_grid)
@@ -531,7 +531,7 @@ end
 
 function get_closest_arc(component1, component2, v_grid_loc)
     min_dist = Inf
-    best_arc::Tuple{Int64, Int64} = (0,0)
+    best_arc::Tuple{Int, Int} = (0,0)
 
     for v1 in component1
         for v2 in component2
@@ -596,16 +596,16 @@ guaranteed to be feasible, see [`harden_instance`](@ref).
 - `quiet=true`: do not print progress messages.
 """
 function generate_planar_grid_mnfp(; 
-    vertex_amount::Int64 = 20,
+    vertex_amount::Int = 20,
     base_mult::Float64 = 3.0,
     bhratio::Float64 = 1.0,
-    K::Int64 = 5,
+    K::Int = 5,
     supply_range::Tuple{Float64,Float64}=(1.0, 20.0),
     cost_range::Tuple{Float64,Float64}=(1.0, 2.0),
     demand_density::Float64=0.1,
     random_capacity_slack::Float64 = 0.2, # how much extra capacity to add randomly
     base_capacity_slack::Float64 = 1.0, # how much capacity to add overall
-    seed::Union{Int64,Nothing}=nothing,
+    seed::Union{Integer,Nothing}=nothing,
     rng::AbstractRNG=Random.default_rng(),
     raw_data::Bool=false,
     quiet::Bool=false,
@@ -619,28 +619,28 @@ function generate_planar_grid_mnfp(;
         rng = Xoshiro(seed)
     end
 
-    h::Int64 = 1
-    b::Int64 = ceil(h/bhratio)  
+    h::Int = 1
+    b::Int = ceil(h/bhratio)  
 
     while (b*h < base_mult*vertex_amount)
         h += 1
         b = ceil(h/bhratio)
     end
 
-    cols::Int64 = b
-    rows::Int64 = h
+    cols::Int = b
+    rows::Int = h
     !quiet && println("making graph with $(vertex_amount) vertices in area $(b*h)")
 
-    A::Vector{Tuple{Int64,Int64}} = Tuple{Int64,Int64}[]
+    A::Vector{Tuple{Int,Int}} = Tuple{Int,Int}[]
 
     # extra A sets
-    A_basic::Vector{Tuple{Int64,Int64}} = Tuple{Int64,Int64}[]
+    A_basic::Vector{Tuple{Int,Int}} = Tuple{Int,Int}[]
 
     vlong_edges_grid::Vector{Vector{LongCoord}} = Vector{LongCoord}[ LongCoord[] for i in 1:b]
     hlong_edges_grid::Vector{Vector{LongCoord}} = Vector{LongCoord}[ LongCoord[] for i in 1:h]
 
-    locs_x = Int64[]
-    locs_y = Int64[]
+    locs_x = Int[]
+    locs_y = Int[]
 
     kept = randperm(rng, b*h)[1:vertex_amount]
     sort!(kept)
@@ -652,8 +652,8 @@ function generate_planar_grid_mnfp(;
     current_v = 1
 
     # make grid positions
-    grid_pos::Matrix{Int64} = zeros(rows,cols)
-    v_grid_loc::Dict{Int64, Tuple{Int64,Int64}} = Dict()
+    grid_pos::Matrix{Int} = zeros(rows,cols)
+    v_grid_loc::Dict{Int, Tuple{Int,Int}} = Dict()
     for j in 1:cols
         for i in 1:rows
 
@@ -770,7 +770,7 @@ function generate_planar_grid_mnfp(;
 
     ############################################################################################### clean unwanted long A
 
-    arcs_to_remove = Tuple{Int64, Int64}[]
+    arcs_to_remove = Tuple{Int, Int}[]
 
     hcross_count, vcross_count = get_cross_count(hlong_edges_grid, vlong_edges_grid)
 
@@ -850,8 +850,8 @@ function generate_planar_grid_mnfp(;
 
     ############################################################################################### add arcs to orphaned vertex
 
-    v_in = Vector{Tuple{Int64, Int64}}[Tuple{Int64, Int64}[] for i in 1:vertex_amount]
-    v_out = Vector{Tuple{Int64, Int64}}[Tuple{Int64, Int64}[] for i in 1:vertex_amount]
+    v_in = Vector{Tuple{Int, Int}}[Tuple{Int, Int}[] for i in 1:vertex_amount]
+    v_out = Vector{Tuple{Int, Int}}[Tuple{Int, Int}[] for i in 1:vertex_amount]
 
     for a in A
         v1, v2 = a
@@ -859,7 +859,7 @@ function generate_planar_grid_mnfp(;
         push!(v_out[v1], a)
     end
 
-    multi = Tuple{Int64,Int64}[(x,y) for x in [1,-1,0] for y in [1,0,-1]]
+    multi = Tuple{Int,Int}[(x,y) for x in [1,-1,0] for y in [1,0,-1]]
     for v in 1:vertex_amount
         # needs_in = length(v_in[v]) == 0
         # needs_out = length(v_out[v]) == 0
@@ -995,7 +995,7 @@ function generate_planar_grid_mnfp(;
     ############################################################################################### generate capacities, costs and demands
     
     sort!(A)
-    m::Int64 = length(A)
+    m::Int = length(A)
 
     # Generate demands per commodity
     d::Matrix{Float64} = zeros(K, vertex_amount)
@@ -1008,10 +1008,10 @@ function generate_planar_grid_mnfp(;
     for k in 1:K
 
         # either source or sinks
-        num_of_dealers::Int64 = max(2, round(Int64, demand_density * vertex_amount))
+        num_of_dealers::Int = max(2, round(Int, demand_density * vertex_amount))
 
-        num_sources::Int64 = 1
-        num_sinks::Int64 = 1
+        num_sources::Int = 1
+        num_sinks::Int = 1
 
         # randomly choose sources and sinks
         if single_s_or_t
@@ -1044,8 +1044,8 @@ function generate_planar_grid_mnfp(;
         total_supply::Float64 = rand(rng, supply_range[1]:supply_range[2])*max(num_sinks, num_sources)
 
         # split total supply among sources and sinks
-        supply_split = random_split(rng, round(Int64, total_supply), num_sources)
-        demand_split = random_split(rng, round(Int64, total_supply), num_sinks)
+        supply_split = random_split(rng, round(Int, total_supply), num_sources)
+        demand_split = random_split(rng, round(Int, total_supply), num_sinks)
         
         for (i, s) in enumerate(sources)
             d[k, s] = -supply_split[i]
@@ -1059,7 +1059,7 @@ function generate_planar_grid_mnfp(;
     end
 
     # get minimum capacity needed per arc
-    min_capacity_per_arc::Dict{Tuple{Int64, Int64}, Float64} = Dict{Tuple{Int64, Int64}, Float64}()
+    min_capacity_per_arc::Dict{Tuple{Int, Int}, Float64} = Dict{Tuple{Int, Int}, Float64}()
     for a in A
         min_capacity_per_arc[a] = 0.0
     end
@@ -1084,7 +1084,7 @@ function generate_planar_grid_mnfp(;
                 continue
             end
 
-            # demand_split = random_split(round(Int64, total_vertex_demand[v]), num_incoming, true)
+            # demand_split = random_split(round(Int, total_vertex_demand[v]), num_incoming, true)
             demand_split = ceil(total_vertex_demand[v]/num_incoming)
 
             for (i, a) in enumerate(incoming_arcs)
@@ -1099,7 +1099,7 @@ function generate_planar_grid_mnfp(;
                 continue
             end
 
-            # supply_split = random_split(round(Int64, total_vertex_supply[v]), num_outgoing, true)
+            # supply_split = random_split(round(Int, total_vertex_supply[v]), num_outgoing, true)
             supply_split = ceil(total_vertex_supply[v]/num_outgoing)
 
             for (i, a) in enumerate(outgoing_arcs)
@@ -1132,7 +1132,7 @@ function generate_planar_grid_mnfp(;
         u[1, i] = min_capacity_per_arc[a] + base_capacity
     end
 
-    for i in rand(rng, 1:m, round(Int64, random_capacity_slack*demand_sum))
+    for i in rand(rng, 1:m, round(Int, random_capacity_slack*demand_sum))
         u[1, i] += 1.0
     end
 
@@ -1185,7 +1185,7 @@ function generate_planar_grid_mnfp(;
     end
 end
 
-function save_instance(mnfp_instance::MnfpData, mod::String, instance_base_path::String, instance_base_img_path::String, instance_counter::Int64; multi_k::Bool=true, quiet::Bool=false)
+function save_instance(mnfp_instance::MnfpData, mod::String, instance_base_path::String, instance_base_img_path::String, instance_counter::Int; multi_k::Bool=true, quiet::Bool=false)
     suffix::String = "$(instance_counter)$(mod)"
     
     save_mnfp(mnfp_instance, "$(instance_base_path)_$(suffix).jls", quiet=quiet)
@@ -1211,7 +1211,7 @@ Instances are saved as `.jls` files at `instance_base_path` and pictures at
 found, or `h`/`m`/`e` (hard, medium, easy) when an instance hits the time limit.
 At the end the instance's capacities are set to the best ones found.
 """
-function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_base_img_path; max_iter::Int64=200, max_time::Real=5, multi_k::Bool=true, instance_counter::Int64=1, quiet::Bool=false, verbose::Bool=false)
+function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_base_img_path; max_iter::Int=200, max_time::Real=5, multi_k::Bool=true, instance_counter::Int=1, quiet::Bool=false, verbose::Bool=false)
 
 
     ############################################# ITERATING
@@ -1219,7 +1219,7 @@ function harden_instance(mnfp_instance::MnfpData, instance_base_path, instance_b
     best_u = deepcopy(mnfp_instance.u)
     best_score = -Inf
 
-    frozen = Int64[]
+    frozen = Int[]
     hard_found = false
 
     !quiet && println("initial u: ", mnfp_instance.u)
@@ -1504,9 +1504,9 @@ function read_mnfp(filename::String)
 
     # Return MnfpData
 
-    vertex_amount::Int64 = num_nodes
+    vertex_amount::Int = num_nodes
 
-    A::Vector{Tuple{Int64, Int64}} = [a for (a, u) in capacities]
+    A::Vector{Tuple{Int, Int}} = [a for (a, u) in capacities]
     sort!(A)
     
     u::Matrix{Float64} = zeros(1, length(A))
